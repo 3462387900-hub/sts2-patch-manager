@@ -227,6 +227,11 @@ public partial class MainWindow
             return (events, samples);
         }
 
+        // Check the real disk after capturing the UI samples. Native quiet may still
+        // own the root gate; this verification uses the worker policy, like production scans.
+        Task<bool> IsEnabledOnDiskAsync(string id) => Task.Run(() =>
+            ModManager.Scan(root).Mods.Single(m => m.Id == id).Enabled);
+
         double traceScale = recordOnlyTrace ? 1.0 : 3.0;
         var recordedFrames = recordOnlyTrace ? null : new List<MotionFrame>();
         NeonMotion.RecordingTimeScale = traceScale;
@@ -298,7 +303,7 @@ public partial class MainWindow
             bool s1HealthInvalidImmediate = s1Samples.Any(s =>
                 s.Ms / traceScale - s1FirstFlipMs < 320 && s.WatcherVisible && !s.HealthValid);
             int s1FinalIdx = ReadRowIndex(view, disableModId);
-            bool s1DiskDisabled = !ModManager.Scan(root).Mods.Single(m => m.Id == disableModId).Enabled;
+            bool s1DiskDisabled = !await IsEnabledOnDiskAsync(disableModId);
 
             Check(s1Flips == 1, $"场景1（第2页停用+重排+健康失效）仅播放 1 次果冻翻转（实际 {s1Flips} 次）");
             Check(s1MidBuildOrDetach == 0, $"场景1 动画期间未重建或摘除该行控件（中段 build/detach={s1MidBuildOrDetach}）");
@@ -392,7 +397,7 @@ public partial class MainWindow
                 .Where(s => s.Ms / traceScale >= s2FirstFlipMs && s.Ms / traceScale <= s2FirstFlipMs + 280)
                 .All(s => s.RowIndex >= 0);
             bool s2MovedToPage1AfterHold = ReadRowIndex(view, enableCrossId) == -1 &&
-                ModManager.Scan(root).Mods.Single(m => m.Id == enableCrossId).Enabled;
+                await IsEnabledOnDiskAsync(enableCrossId);
 
             Check(s2Flips == 1, $"场景2（第2页启用后跨页至第1页）仅播放 1 次果冻翻转（实际 {s2Flips} 次）");
             Check(s2MidBuildOrDetach == 0 && s2RemainedOnPageDuringFlip,
@@ -459,7 +464,7 @@ public partial class MainWindow
             int s4Flips = s4Events.Count(e => e.Kind == "jelly:flip");
             double s4FinalX = s4Samples.Last(s => !double.IsNaN(s.X)).X;
             bool s4StatusFailed = view.GetInlineToggleStatus(failModId)?.Phase == NeonInlineTogglePhase.Failed;
-            bool s4DiskStillDisabled = !ModManager.Scan(root).Mods.Single(m => m.Id == failModId).Enabled;
+            bool s4DiskStillDisabled = !await IsEnabledOnDiskAsync(failModId);
             Check(s4Flips == 2 && Math.Abs(s4FinalX - NeonMotion.JellyKnobLeftX) < 0.5 && s4StatusFailed && s4DiskStillDisabled,
                 $"场景4（第2页失败回滚）先尝试切换后真实回弹至停用位（flip={s4Flips}，终位 X={s4FinalX:F1}px）并给出失败提示");
         }
