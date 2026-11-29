@@ -33,9 +33,8 @@ public partial class MainWindow
     Func<Task>? neonTestBeforeHistory;
     Action? neonTestHistoryContended;
 
-    // Snapshot listing, guarded scans and transaction recovery can all acquire
-    // GameEnvironment's fail-fast named mutex. Serialize our own background IO
-    // at its call boundary; do not change the Domain mutex or wait on the UI.
+    // Keep in-flight Neon work coordinated after a layout change. Grouped reads
+    // can also take the same reentrant gate for a synchronous set of calls.
     static GameRootIoScope CoordinateNeonRootIo() => new();
 
     T WithNeonRecoveryIo<T>(string root, Func<T> operation, Action? onContention = null)
@@ -157,7 +156,10 @@ public partial class MainWindow
             });
             return new(operation, logDirectory, await recover());
         }
-        catch (Exception error) { return new(operation, logDirectory, error.GetType().Name + "：" + error.Message); }
+        catch (Exception error) when (error is not (LocalGameRootLockException or ExternalGameRootLockException))
+        {
+            return new(operation, logDirectory, error.GetType().Name + "：" + error.Message);
+        }
     }
 
     void NeonRecordRecoveryStatus(string root, NeonRecoveryStatus status)
@@ -214,7 +216,9 @@ public partial class MainWindow
         var zipStatus = await NeonRunRecoveryStepAsync(NeonZipRecoveryKind, NeonZipLogDirectory, async () =>
         {
             var session = NeonLocalZipSession();
-            var recovery = await Task.Run(() => WithNeonRecoveryIo(root, () =>
+            // Claim the public lock before the ZIP workflow handles individual journals.
+            // Contention must leave those journals and their recovery classification untouched.
+            var recovery = await Task.Run(() => GameEnvironment.WithLock(root, () =>
                 session.RecoverPendingTransactions(root, () => modFileWatcher.DeferQuietPeriod())));
             if (SameNeonSession(owner))
             {
@@ -248,6 +252,20 @@ public partial class MainWindow
         if (SameNeonSession(owner)) NeonRecordRecoveryStatus(root, updateStatus);
         if (SameNeonSession(owner) && NeonRecoveryBlocked(root))
             InvalidateLifecycle("存在未解决的事务恢复异常，暂停文件写入与健康确认。");
+        }
+        catch (Exception error) when (error is LocalGameRootLockException or ExternalGameRootLockException)
+        {
+            if (SameNeonSession(owner))
+            {
+                // A skipped check cannot authorize writes. Preserve any genuine unresolved failures.
+                if (neonRecoveryStates.TryGetValue(root, out var statesForRoot))
+                {
+                    foreach (var check in statesForRoot.Values.Where(status => !status.Blocked).ToArray())
+                        statesForRoot.Remove(check.Operation);
+                }
+                InvalidateLifecycle("扫描未完成：" + error.Message);
+            }
+            throw;
         }
         finally { transactionWriting = wasWriting; modFileWatcher.DeferQuietPeriod(); }
     }

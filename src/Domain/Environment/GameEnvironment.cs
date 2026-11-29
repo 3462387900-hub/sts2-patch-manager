@@ -8,6 +8,12 @@ using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace SpirePatch;
+internal sealed class ExternalGameRootLockException()
+ : InvalidOperationException("另一个管理器正在处理此目录，请稍后重试。");
+
+internal sealed class LocalGameRootLockException()
+ : TimeoutException("本程序仍在处理此目录，请等待当前操作完成后重试。");
+
 public record GameCandidate(string Directory,string Source);
 public static class GameEnvironment
 {
@@ -67,7 +73,7 @@ public static class GameEnvironment
  {
   using var local=GameRootIoScope.Acquire(root);
   using var mutex=new Mutex(false,MutexName(root));bool held=false;
-  try{try{held=mutex.WaitOne(0);}catch(AbandonedMutexException){held=true;}if(!held)throw new InvalidOperationException("另一个管理器正在处理此目录，请稍后重试。");return action();}finally{if(held)mutex.ReleaseMutex();}
+  try{try{held=mutex.WaitOne(0);}catch(AbandonedMutexException){held=true;}if(!held)throw new ExternalGameRootLockException();return action();}finally{if(held)mutex.ReleaseMutex();}
  }
  public static bool Running(string root)
  {

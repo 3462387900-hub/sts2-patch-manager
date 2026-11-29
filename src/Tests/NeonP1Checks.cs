@@ -258,7 +258,14 @@ public partial class MainWindow
             {
                 var selected = modInventory!.Mods.Where(x => x.Id == "intentgraph2" || x.Id == "RemoveMultiplayerPlayerLimit").ToArray();
                 if (selected.Length == 0) throw new InvalidOperationException("批量测试样本缺失。");
-                var batch = await ModToggleWorkflow.PrepareBatchAsync(root, modInventory, selected, enable: false);
+                ModToggleBatchPreview batch;
+                busy = true;
+                try
+                {
+                    using var ioScope = CoordinateNeonRootIo();
+                    batch = await ModToggleWorkflow.PrepareBatchAsync(root, modInventory, selected, enable: false);
+                }
+                finally { busy = false; }
                 await NeonConfirmBatchToggleAsync(batch);
             }, Overflow);
             string historical = Path.Combine(root, "尖塔修补站_MOD备份", hex.Id, "fixture-before-update");

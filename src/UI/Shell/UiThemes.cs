@@ -11,7 +11,16 @@ internal static class UiThemes
  internal const string Workspace="workspace";
  internal const string Neon="neon";
  internal const string FileName="界面主题.json";
- internal static string Active {get;set;}=Workspace;
+ static string active=Workspace;
+ internal static string Active
+ {
+  get=>active;
+  set
+  {
+   GameRootIoScope.CoordinateProcess=value==Neon;
+   active=value;
+  }
+ }
  internal static bool IsClassic=>Active==Classic;
  internal static bool IsWorkspace=>Active==Workspace;
  internal static bool IsNeon=>Active==Neon;
