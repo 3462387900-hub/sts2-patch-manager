@@ -46,7 +46,7 @@ public partial class MainWindow
         }
     }
 
-    internal async Task CheckNeonScanQueueAsync(string output)
+    internal async Task CheckNeonScanQueueAsync(string output, string? probe = null)
     {
         string parent = Directory.CreateTempSubdirectory("spire-root-session-").FullName;
         output = Path.GetFullPath(output);
@@ -129,6 +129,68 @@ public partial class MainWindow
             neonFixtureDataRoot = Directory.CreateDirectory(Path.Combine(parent, "manager")).FullName;
             neonOverrideLifecycleEvidence = LifecycleEvidenceSource.Empty;
             ChangeUiTheme(UiThemes.Neon);
+            async Task CheckHeldWatch()
+            {
+                string game = CreateGame("HeldQuiet");
+                await Select(game);
+                var backend = new RecordingOrphanBackend();
+                modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, backend, TimeSpan.Zero);
+                var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void RecordQuiet(object? sender, ModFileWatchQuietEventArgs quiet)
+                {
+                    if (quiet.Root == game) arrived.TrySetResult();
+                }
+                modFileWatcher.QuietPeriodElapsed += RecordQuiet;
+                neonTestHoldRescan = true;
+                try
+                {
+                    File.WriteAllText(Path.Combine(game, "mods", "external.txt"), "native change");
+                    await arrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                    Check(!busy && !transactionWriting && activeNeonRequest == null &&
+                        pendingNeonRequest?.Quiet != null && backend.Scans == 0,
+                        $"held native quiet only queued; busy={busy} writing={transactionWriting} active={activeNeonRequest} pending={pendingNeonRequest} scans={backend.Scans}");
+                    await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true, userInitiated: true);
+                    Check(pendingNeonRequest?.Quiet != null && backend.Scans == 0 && !modInventoryDirty,
+                        "explicit manual scan ran while the fixture kept native quiet queued");
+                }
+                finally
+                {
+                    modFileWatcher.QuietPeriodElapsed -= RecordQuiet;
+                    neonTestHoldRescan = false;
+                    NeonSchedulePendingRescan();
+                }
+                await Until(() => activeNeonRequest == null && !neonRescanPending, "held quiet released");
+            }
+
+            async Task CheckCoveredQuiet()
+            {
+                string game = CreateGame("CoveredQuiet");
+                await Select(game);
+                OrphanPatchAutoStop.SetEnabled(NeonDataRoot, true);
+                OrphanPatchAutoStop.Observe(game, NeonDataRoot, modInventory!);
+                var backend = new RecordingOrphanBackend();
+                modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, backend, TimeSpan.Zero);
+                var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var publish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                neonTestBeforeFullScanPublish = _ => { read.TrySetResult(); return publish.Task; };
+                try
+                {
+                    File.WriteAllText(Path.Combine(game, "mods", "external.txt"), "native change");
+                    await Until(() => modInventoryDirty, "covered quiet change observed");
+                    Click("刷新扫描");
+                    await Until(() => read.Task.IsCompleted && pendingNeonRequest?.Quiet != null, "covered quiet queued in full scan");
+                }
+                finally { publish.TrySetResult(); neonTestBeforeFullScanPublish = null; }
+                await Until(() => !busy && activeNeonRequest == null && !neonRescanPending, "covered quiet drained");
+                Check(backend.Scans == 0 && !transactionWriting && !modInventoryDirty && HasValidLifecycleReport,
+                    $"manual scan covered quiet with no orphan work; old inventory workflow scans={backend.Scans} dirty={modInventoryDirty} health={HasValidLifecycleReport}");
+            }
+
+            if (probe is null or "--probe-watch-hold") await CheckHeldWatch();
+            if (probe is null or "--probe-covered-quiet") await CheckCoveredQuiet();
+            if (probe != null) return;
+
             async Task CheckWatcher(bool enabled)
             {
                 string game = CreateGame(enabled ? "EnabledWatch" : "DisabledWatch");

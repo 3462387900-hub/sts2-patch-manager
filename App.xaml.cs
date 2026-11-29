@@ -65,7 +65,7 @@ public partial class App : Application
                 var testWindow=new MainWindow(onlineStartup:false);MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
-                await testWindow.CheckNeonScanQueueAsync(e.Args.Last()); Shutdown(0);return;
+                await testWindow.CheckNeonScanQueueAsync(e.Args.Last(), e.Args.FirstOrDefault(a => a.StartsWith("--probe-", StringComparison.Ordinal))); Shutdown(0);return;
             }
             if(e.Args.Contains("--neon-perf-self-test"))
             {
