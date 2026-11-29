@@ -115,7 +115,8 @@ public partial class MainWindow
  bool PrepareModWatchQuiet(ModFileWatchQuietEventArgs e, bool observationPending = false)
  {
   bool staleToCurrentScan=!e.Overflow&&e.Version<=modInventoryCleanVersion;
-  var reconfigured=modFileWatcher.CompleteQuietPeriod(e.Version);
+  var reconfigured=modFileWatcher.CompleteQuietPeriod(e);
+  if(!reconfigured.Accepted)return false;
   if(reconfigured.Error is not null)
   {
    watchedGameRoot=null;modWatchOverflow=true;modInventoryDirty=true;

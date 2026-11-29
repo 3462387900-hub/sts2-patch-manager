@@ -83,15 +83,15 @@ public partial class MainWindow
         neonRecoveryRevision++;
     }
 
-    (ModEnvironmentSnapshotEntry[] Snapshots, string? Warning, NeonPatchBackupBatch? Batch) LoadRecoveryCacheSync(string? root, string dataRoot) =>
-        WithNeonRecoveryIo(() => ReadRecoveryCache(root, dataRoot));
+    (ModEnvironmentSnapshotEntry[] Snapshots, string? Warning, NeonPatchBackupBatch? Batch) LoadRecoveryCacheSync(string? root, string dataRoot, Action? onLocked = null) =>
+        root == null ? ([], null, null) : WithNeonRecoveryIo(root, () => ReadRecoveryCache(root, dataRoot, onLocked));
 
-    static (ModEnvironmentSnapshotEntry[] Snapshots, string? Warning, NeonPatchBackupBatch? Batch) ReadRecoveryCache(string? root, string dataRoot)
+    static (ModEnvironmentSnapshotEntry[] Snapshots, string? Warning, NeonPatchBackupBatch? Batch) ReadRecoveryCache(string? root, string dataRoot, Action? onLocked = null)
     {
         if (root == null) return ([], null, null);
         ModEnvironmentSnapshotEntry[] entries = [];
         string? warning = null;
-        try { entries = new ModEnvironmentSnapshotWorkflowService(root, dataRoot).List(); }
+        try { entries = new ModEnvironmentSnapshotWorkflowService(root, dataRoot).List(onLocked); }
         catch (Exception ex) { warning = ex.Message; }
         var batch = NeonWorkbenchBuilder.ReadLatestPatchBackupBatch(root);
         return (entries, warning, batch);
@@ -232,6 +232,7 @@ public partial class MainWindow
 
     async Task NeonPreviewOrganizePatchesAsync()
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string root = selectedInstallRoot;
         bool running = await CheckGameRunningOffUiAsync(root);
@@ -303,6 +304,7 @@ public partial class MainWindow
 
     async Task NeonConfirmOrganizePatchesAsync(PatchOrganizationPlan plan)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || !NeonCanWrite(plan.Root)) return;
         busy = true;
         transactionWriting = true;
@@ -330,6 +332,7 @@ public partial class MainWindow
 
     async Task NeonPreviewPatchInstallAsync(string[] requestedIds)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         if (requestedIds.Length == 0) return;
 
@@ -428,6 +431,7 @@ public partial class MainWindow
 
     async Task NeonConfirmPatchTransactionAsync(InstallResult preview)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || preparedPackage == null || !NeonCanWrite(preview.Root)) return;
         bool undo = preview.Mode == "RollbackPreview";
         busy = true;
@@ -499,6 +503,7 @@ public partial class MainWindow
 
     async Task NeonConfirmAcknowledgeModReviewAsync(string modId, string patchName)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (selectedInstallRoot == null || busy || transactionWriting) return;
         string root = selectedInstallRoot;
         busy = true;
@@ -663,6 +668,7 @@ public partial class MainWindow
 
     async Task NeonPreviewWorkshopInstallAsync(ulong workshopId)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || neonPreviewPreparationCancellation != null || selectedInstallRoot == null || neonWorkbenchView == null) return;
         if (modInventoryDirty)
         {
@@ -839,6 +845,7 @@ public partial class MainWindow
 
     async Task NeonConfirmWorkshopInstallAsync(string gameRoot, WorkshopModPrepared prepared, NeonPreviewSession session)
     {
+        using var ioScope = CoordinateNeonRootIo();
         using (session)
         {
             NeonDetachPreview(session);
@@ -911,6 +918,7 @@ public partial class MainWindow
 
     internal async Task NeonPreviewLocalZipImportAsync(string zipPath)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string gameRoot = selectedInstallRoot;
         if (!NeonCanWrite(gameRoot)) return;
@@ -1054,6 +1062,7 @@ public partial class MainWindow
         LocalModZipPreview preview,
         Func<LocalZipHistoricalBindingPolicy> readPolicy)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || !NeonCanWrite(gameRoot))
         {
             session.DiscardPreview();
@@ -1144,6 +1153,7 @@ public partial class MainWindow
 
     async Task NeonExportCoopManifestAsync()
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         busy = true;
         JsonElement? snapshot = null;
@@ -1231,6 +1241,7 @@ public partial class MainWindow
 
     internal async Task NeonLoadCoopPeerPathAsync(string path, string? displayLabel = null)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         busy = true;
         try
@@ -1256,6 +1267,7 @@ public partial class MainWindow
 
     async Task NeonRefreshCoopComparisonAsync()
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || coopPeer is not { } peer || neonWorkbenchView == null) return;
         busy = true;
         try
@@ -1279,6 +1291,7 @@ public partial class MainWindow
 
     async Task NeonPreviewCoopApplyAsync(string[] selectedIds)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || coopPeer is not { } peer || selectedInstallRoot == null || neonWorkbenchView == null) return;
         if (selectedIds.Length == 0) return;
 
@@ -1370,6 +1383,7 @@ public partial class MainWindow
 
     async Task NeonConfirmCoopApplyAsync(CoopWorkflowPreparedPlan prepared)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || !NeonCanWrite(selectedInstallRoot)) return;
         busy = true;
         transactionWriting = true;
@@ -1429,6 +1443,7 @@ public partial class MainWindow
 
     async Task NeonCreateEnvironmentSnapshotAsync(string purpose)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || modInventoryDirty || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string gameRoot = selectedInstallRoot;
         busy = true;
@@ -1454,6 +1469,7 @@ public partial class MainWindow
 
     async Task NeonPreviewEnvironmentRestoreAsync(string snapshotId)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || modInventoryDirty || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string gameRoot = selectedInstallRoot;
         bool running = await CheckGameRunningOffUiAsync(gameRoot);
@@ -1508,6 +1524,7 @@ public partial class MainWindow
 
     async Task NeonConfirmEnvironmentRestoreAsync(string gameRoot, ModEnvironmentSnapshotPreview preview)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || !NeonCanWrite(gameRoot)) return;
         string[] previousIds = modInventory?.Mods.Select(m => m.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
         busy = true;
@@ -1552,6 +1569,7 @@ public partial class MainWindow
 
     async Task NeonDeleteEnvironmentSnapshotAsync(string snapshotId)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string gameRoot = selectedInstallRoot;
         busy = true;

@@ -29,15 +29,20 @@ public partial class MainWindow
     NeonGitHubNetworkState? neonCachedGitHubNetwork;
     internal Func<string, ModInventory>? neonTestScanOverride;
     internal Func<NeonScanStamp, Task>? neonTestBeforeFullScanPublish;
+    Action? neonTestCacheLocked;
+    Func<Task>? neonTestBeforeHistory;
+    Action? neonTestHistoryContended;
 
     // Snapshot listing, guarded scans and transaction recovery can all acquire
     // GameEnvironment's fail-fast named mutex. Serialize our own background IO
     // at its call boundary; do not change the Domain mutex or wait on the UI.
-    readonly object neonRecoveryIoGate = new();
+    static GameRootIoScope CoordinateNeonRootIo() => new();
 
-    T WithNeonRecoveryIo<T>(Func<T> operation)
+    T WithNeonRecoveryIo<T>(string root, Func<T> operation, Action? onContention = null)
     {
-        lock (neonRecoveryIoGate) return operation();
+        using var scope = new GameRootIoScope(neonFixtureDataRoot == null ? null : onContention);
+        using var lease = GameRootIoScope.Acquire(root);
+        return operation();
     }
 
     // A watcher generation can restart at zero after a directory switch; the session
@@ -102,7 +107,7 @@ public partial class MainWindow
         bool published;
         try
         {
-            var inventory = await Task.Run(() => WithNeonRecoveryIo(() =>
+            var inventory = await Task.Run(() => WithNeonRecoveryIo(root, () =>
                 neonTestScanOverride != null ? neonTestScanOverride(root) : ModManager.Scan(root)));
             published = NeonTryPublishInventory(stamp, inventory);
         }
@@ -209,7 +214,7 @@ public partial class MainWindow
         var zipStatus = await NeonRunRecoveryStepAsync(NeonZipRecoveryKind, NeonZipLogDirectory, async () =>
         {
             var session = NeonLocalZipSession();
-            var recovery = await Task.Run(() => WithNeonRecoveryIo(() =>
+            var recovery = await Task.Run(() => WithNeonRecoveryIo(root, () =>
                 session.RecoverPendingTransactions(root, () => modFileWatcher.DeferQuietPeriod())));
             if (SameNeonSession(owner))
             {
@@ -225,7 +230,7 @@ public partial class MainWindow
         if (SameNeonSession(owner)) NeonRecordRecoveryStatus(root, zipStatus);
         var updateStatus = await NeonRunRecoveryStepAsync(NeonUpdateRecoveryKind, NeonUpdateLogDirectory, async () =>
         {
-            var recovery = await Task.Run(() => WithNeonRecoveryIo(() =>
+            var recovery = await Task.Run(() => WithNeonRecoveryIo(root, () =>
                 NeonModUpdateApplyService().RecoverPendingTransactions(root)));
             if (recovery.ChangedTargetOrCleanedTransaction && SameNeonSession(owner))
             {
@@ -368,6 +373,7 @@ public partial class MainWindow
 
     async Task NeonPreviewBatchToggleAsync(string[] folders, bool enable)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (neonWorkbenchView == null) return;
         if (selectedInstallRoot == null || modInventory == null || modInventoryDirty || busy || transactionWriting)
         {
@@ -469,10 +475,17 @@ public partial class MainWindow
 
     async Task NeonConfirmBatchToggleAsync(ModToggleBatchPreview preview)
     {
-        if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
+        using var ioScope = CoordinateNeonRootIo();
+        if (selectedInstallRoot == null || neonWorkbenchView == null) return;
+        string verb = preview.Enable ? "启用" : "停用";
+        if (busy || transactionWriting)
+        {
+            string reason = transactionWriting ? "正在写入文件" : neonScanning ? "正在扫描目录" : "正在处理其他操作";
+            neonWorkbenchView.ShowToast($"{reason}。完成后请重新点击「批量{verb}」并确认。", NeonTone.Amber);
+            return;
+        }
         string root = preview.Root;
         if (!NeonCanWrite(root)) return;
-        string verb = preview.Enable ? "启用" : "停用";
         bool writing = false;
         busy = true;
         neonWorkbenchView.ShowToast($"正在按依赖顺序批量{verb}（共 {preview.ExecutionOrder.Count} 项）…");
@@ -705,6 +718,7 @@ public partial class MainWindow
         ModUpdateStagingRequest request,
         string? releaseUrl)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || neonPreviewPreparationCancellation != null || neonWorkbenchView == null || modInventoryDirty || !NeonCanWrite(root)) return;
         long epoch = Volatile.Read(ref neonRootEpoch);
         if (await CheckGameRunningOffUiAsync(root))
@@ -834,6 +848,7 @@ public partial class MainWindow
         ModUpdateStagingRequest request,
         NeonPreviewSession? previewSession = null)
     {
+        using var ioScope = CoordinateNeonRootIo();
         using var session = previewSession ?? NeonCreatePreviewSession(() => NeonDiscardUpdateStaging(applyPreview));
         NeonDetachPreview(session);
         if (busy || transactionWriting || neonWorkbenchView == null || modInventoryDirty || !NeonCanWrite(root)) return;
@@ -1252,7 +1267,7 @@ public partial class MainWindow
             // Phase 1: Fast local MOD inventory + patch scan + recovery cache preload so UI stays non-blocking.
             string dataRoot = NeonDataRoot;
             long recoveryRevision = neonRecoveryRevision;
-            var scanned = await Task.Run(() => WithNeonRecoveryIo(() =>
+            var scanned = await Task.Run(() => WithNeonRecoveryIo(root, () =>
             {
                 var inv = ModManager.Scan(root);
                 var patchRep = Catalog.Scan(root, definitions, revision);
@@ -1282,7 +1297,8 @@ public partial class MainWindow
                 neonScanStageText = "本地清单已读取，正在核对文件指纹与补丁健康…";
                 RefreshNeonWorkbench(preserveViewport: true);
 
-                var hist = await Task.Run(() => ModHistory.CompareAndStore(root, NeonDataRoot));
+                if (neonFixtureDataRoot != null && neonTestBeforeHistory != null) await neonTestBeforeHistory();
+                var hist = await Task.Run(() => WithNeonRecoveryIo(root, () => ModHistory.CompareAndStore(root, dataRoot), neonTestHistoryContended));
                 if (epoch != lifecycleEpoch || !NeonScanStampCurrent(scanStamp))
                 {
                     NeonRejectStaleScan(scanStamp);
@@ -1365,6 +1381,7 @@ public partial class MainWindow
 
     async Task NeonPreviewToggleModAsync(ManagedMod snapshotMod)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (selectedInstallRoot == null || modInventory == null || neonWorkbenchView == null) return;
         if (busy || transactionWriting) return;
 
@@ -1457,6 +1474,7 @@ public partial class MainWindow
 
     async Task NeonApplyTogglePlanAsync(ModTogglePlan plan, string displayName)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || !NeonCanWrite(plan.Root)) return;
         busy = true;
         transactionWriting = true;
@@ -1504,6 +1522,7 @@ public partial class MainWindow
     /// </summary>
     async Task NeonDirectToggleModAsync(ManagedMod snapshotMod, string? contextDependentModId)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || modInventory == null || neonWorkbenchView == null)
             return;
         if (neonWorkbenchView.IsModToggleInFlight(snapshotMod.Id))
@@ -1786,6 +1805,7 @@ public partial class MainWindow
 
     async Task NeonPreviewRetirePatchAsync(NeonRelatedPatch patch)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (selectedInstallRoot == null || neonWorkbenchView == null || !HasValidLifecycleReport || lifecycleReport == null)
         {
             neonWorkbenchView?.ShowToast("当前补丁健康结论已过期或尚未核验，禁止退役。", NeonTone.Amber);
@@ -1848,6 +1868,7 @@ public partial class MainWindow
 
     async Task NeonConfirmRetirePatchAsync(ModTogglePlan plan, LifecyclePatchItem item)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || !NeonCanWrite(plan.Root)) return;
         retirePreview = null;
         retiringItem = null;
@@ -2297,6 +2318,7 @@ public partial class MainWindow
 
     async Task NeonConfirmRestoreModBackupAsync(string root, ManagedMod mod, string backupPath)
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (neonWorkbenchView == null || busy || transactionWriting || !NeonCanWrite(root)) return;
         neonLastWriteReceipt = null;
         busy = true;

@@ -242,6 +242,98 @@ public partial class MainWindow
                     recovery ? "unresolved recovery vetoed reconciliation" : "superseded watch generation did not reconcile");
             }
 
+            // Enter through the picker. Force the projection to reacquire its recovery cache
+            // at phase two, and hold the *real* snapshot List mutex until history either
+            // queues behind it or reports the original fail-fast directory-lock error.
+            string lockGame = CreateGame("HistoryOverlap");
+            using (var releaseCache = new ManualResetEventSlim())
+            {
+                var cacheOwned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var contended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                neonTestHistoryContended = () => contended.TrySetResult();
+                neonTestBeforeHistory = async () =>
+                {
+                    neonTestCacheLocked = () =>
+                    {
+                        cacheOwned.TrySetResult();
+                        if (!releaseCache.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("fixture cache release");
+                    };
+                    InvalidateNeonRecoveryCache();
+                    RefreshNeonWorkbench(preserveViewport: true);
+                    await cacheOwned.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                };
+                try
+                {
+                    Pick(lockGame);
+                    await cacheOwned.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    await Until(() => contended.Task.IsCompleted || lifecycleStatus.Contains("另一个管理器"), "history versus snapshot List");
+                    bool uiEntered = false, uiRejected = false;
+                    try { WithNeonRecoveryIo(lockGame, () => uiEntered = true); }
+                    catch (TimeoutException) { uiRejected = true; }
+                    Check(Dispatcher.CheckAccess() && uiRejected && !uiEntered && !releaseCache.IsSet,
+                        "the dispatcher rejected competing local IO while the worker still held the root");
+                    var independent = await Task.Run(() => WithNeonRecoveryIo(b, () =>
+                        WithNeonRecoveryIo(b, () => ModHistory.CompareAndStore(b, NeonDataRoot))))
+                        .WaitAsync(TimeSpan.FromSeconds(4));
+                    Check(independent != null, "a different root completed nested history while this root remained held");
+                    Check(contended.Task.IsCompleted && !lifecycleStatus.Contains("另一个管理器"),
+                        $"same-root history waited for real snapshot List; root={selectedInstallRoot} epoch={neonRootEpoch} generation={modFileWatcher.ChangeVersion} lifecycle={lifecycleStatus}");
+                }
+                finally
+                {
+                    neonTestCacheLocked = null;
+                    neonTestBeforeHistory = null;
+                    neonTestHistoryContended = null;
+                    releaseCache.Set();
+                }
+            }
+            await Until(() => !busy && Displayed(lockGame, "HistoryOverlap") && HasValidLifecycleReport && !lifecycleStale,
+                "health after releasing projected List");
+            Check(lifecycleReport!.Root == lockGame, "picker published this root's health after local lock release");
+            // A separate process holds the unchanged public directory mutex. Only
+            // same-process work should have been scheduled by our local gate.
+            string foreignRoot = CreateGame("ForeignOwner");
+            var start = new ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                RedirectStandardInput = true
+            };
+            start.Environment["SPIRE_FIXTURE_MUTEX"] = GameEnvironment.MutexName(foreignRoot);
+            foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-Command",
+                "$m=[Threading.Mutex]::new($false,$env:SPIRE_FIXTURE_MUTEX); " +
+                "if(!$m.WaitOne(0)){exit 2}; try {[Console]::WriteLine('held'); [Console]::In.ReadLine() | Out-Null} finally {$m.ReleaseMutex(); $m.Dispose()}" })
+                start.ArgumentList.Add(arg);
+            using (var foreign = new Process { StartInfo = start })
+            {
+                bool started = false;
+                neonTestBeforeHistory = async () =>
+                {
+                    started = foreign.Start();
+                    if (await foreign.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(8)) != "held")
+                        throw new InvalidOperationException("foreign fixture could not acquire mutex");
+                };
+                try
+                {
+                    Pick(foreignRoot);
+                    await Until(() => !busy && modInventoryDirty && lifecycleStatus.Contains("另一个管理器"), "foreign directory lock feedback");
+                    Check(started && !HasValidLifecycleReport && !foreign.HasExited,
+                        "real external owner gets fail-fast feedback without valid health or delayed write");
+                }
+                finally
+                {
+                    neonTestBeforeHistory = null;
+                    if (started && !foreign.HasExited)
+                    {
+                        foreign.StandardInput.Close();
+                        try { await foreign.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
+                        catch (TimeoutException) { foreign.Kill(); throw; }
+                    }
+                }
+            }
+            Click("刷新扫描");
+            await Until(() => !busy && !modInventoryDirty && HasValidLifecycleReport && !lifecycleStale, "manual retry after external exit");
+            Check(lifecycleReport!.Root == foreignRoot, "manual retry after the foreign owner exited restored health");
+            ModWatchQuietChecks.Run(a, b, Check);
             await CheckWatcher(true);
             await CheckWatcher(false);
             await CheckObservationGate(true);

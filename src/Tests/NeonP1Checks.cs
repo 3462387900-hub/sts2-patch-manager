@@ -151,7 +151,7 @@ public partial class MainWindow
                 var readerEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var releaseReader = new ManualResetEventSlim(false);
                 string recoveryDataRoot = NeonDataRoot;
-                var reader = Task.Run(() => WithNeonRecoveryIo(() => GameEnvironment.WithLock(root, () =>
+                var reader = Task.Run(() => WithNeonRecoveryIo(root, () => GameEnvironment.WithLock(root, () =>
                 {
                     _ = ReadRecoveryCache(root, recoveryDataRoot);
                     readerEntered.TrySetResult(true);

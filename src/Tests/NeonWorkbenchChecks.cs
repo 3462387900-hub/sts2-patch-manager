@@ -1289,9 +1289,64 @@ public partial class MainWindow
             "批量停用改为通过 ModToggleWorkflowService 打开原生 Neon 精简预览弹窗（不再弹旧版 ModBatchDialogs）");
         await ShotAtScaleAsync("22-wpf-native-batch-modal-100", 1.0, 1280, 850);
 
-        var confirmBatchBtn = Descendants<Button>(view.ModalBackdropControl)
+        Button ConfirmBatch() => Descendants<Button>(view.ModalBackdropControl)
             .Single(b => (b.Content?.ToString() ?? "").Contains("确认批量停用"));
-        Click(confirmBatchBtn);
+        async Task ReopenBatchAsync()
+        {
+            Click(Descendants<Button>(view.BatchDockControl).Single(b => Equals(b.Content, "批量停用")));
+            for (int i = 0; i < 120 && (!view.IsModalOpen || busy); i++) await Task.Delay(40);
+            await Idle();
+        }
+        var batchFolders = modInventory!.Mods.Where(m => batchTargetIds.Contains(m.Id)).Select(m => m.Folder).ToArray();
+        var originals = batchFolders.ToDictionary(folder => folder, ModManager.FileSnapshot);
+        int slotsBefore = Directory.GetDirectories(Path.Combine(halfFixture, ModManager.StorageName)).Length;
+        bool BatchFilesIntact() => originals.Count == 2 && originals.All(p => Directory.Exists(p.Key) &&
+            ModManager.FileSnapshot(p.Key).OrderBy(x => x.Key).SequenceEqual(p.Value.OrderBy(x => x.Key))) &&
+            Directory.GetDirectories(Path.Combine(halfFixture, ModManager.StorageName)).Length == slotsBefore;
+
+        var scanEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseScan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        neonTestBeforeFullScanPublish = stamp =>
+        {
+            scanEntered.TrySetResult();
+            return releaseScan.Task.WaitAsync(TimeSpan.FromSeconds(12));
+        };
+        var occupiedScan = RefreshNeonFullScanAndHealthAsync(includeLifecycle: false);
+        try
+        {
+            await scanEntered.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            view.ClearToasts();
+            Click(ConfirmBatch());
+            await Idle();
+            string feedback = AllText(view.ToastRackControl);
+            Check(busy && neonScanning && BatchFilesIntact(), "扫描占用时确认批量停用未移动或改写目标，停用槽数不变");
+            Check(feedback.Contains("扫描") && feedback.Contains("批量停用") && feedback.Contains("重新"),
+                "真实批量确认在扫描占用时说明原因及手动重试方式；Toast=" + feedback);
+        }
+        finally
+        {
+            neonTestBeforeFullScanPublish = null;
+            releaseScan.TrySetResult();
+            await occupiedScan.WaitAsync(TimeSpan.FromSeconds(12));
+        }
+        await Idle();
+        Check(BatchFilesIntact() && view.IsBatchDockOpen, "释放扫描后没有自动补执行批量写入，保留两项选择");
+        await ReopenBatchAsync();
+        view.ClearToasts();
+        transactionWriting = true;
+        try
+        {
+            Click(ConfirmBatch());
+            await Idle();
+            string feedback = AllText(view.ToastRackControl);
+            Check(BatchFilesIntact() && feedback.Contains("写入") && feedback.Contains("重新"),
+                "写事务门禁给出重新确认提示，两项目录及保留槽未变；Toast=" + feedback);
+        }
+        finally { transactionWriting = false; }
+        await Idle();
+        Check(BatchFilesIntact(), "写入占位解除后未自动执行待办");
+        await ReopenBatchAsync();
+        Click(ConfirmBatch());
         for (int i = 0; i < 160 && (busy || transactionWriting || view.IsModalOpen || modInventoryRefreshRunning); i++) await Task.Delay(50);
         await Idle();
 

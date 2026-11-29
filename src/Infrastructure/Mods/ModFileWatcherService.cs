@@ -50,7 +50,7 @@ internal sealed class ModFileWatchFailureEventArgs : EventArgs
     public ModFileWatchFailureEventArgs(string root, string message) { Root = root; Message = message; }
 }
 
-internal sealed record ModFileWatchReconfigurationResult(bool Recreated, string? Error);
+internal sealed record ModFileWatchReconfigurationResult(bool Recreated, string? Error, bool Accepted = true);
 
 internal interface IModFileWatcherService : IDisposable
 {
@@ -60,7 +60,7 @@ internal interface IModFileWatcherService : IDisposable
     void Start(string root);
     void Stop();
     void DeferQuietPeriod();
-    ModFileWatchReconfigurationResult CompleteQuietPeriod(int version);
+    ModFileWatchReconfigurationResult CompleteQuietPeriod(ModFileWatchQuietEventArgs quiet);
 }
 
 /// <summary>
@@ -79,7 +79,8 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
 
     readonly object gate = new();
     readonly List<FileSystemWatcher> watchers = [];
-    Timer? debounce;
+    ITimer? debounce;
+    readonly TimeProvider clock;
     long session;
     readonly TimeSpan debounceDelay;
     string? watchedRoot;
@@ -119,8 +120,9 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
         }
     }
 
-    public ModFileWatcherService(TimeSpan? debounceDelay = null)
+    public ModFileWatcherService(TimeSpan? debounceDelay = null, TimeProvider? clock = null)
     {
+        this.clock = clock ?? TimeProvider.System;
         this.debounceDelay = debounceDelay ?? TimeSpan.FromMilliseconds(850);
     }
 
@@ -137,7 +139,7 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
             StopWatchersLocked();
             long current = ++session;
             debounce?.Dispose();
-            debounce = new Timer(_ => OnDebounceElapsed(current), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            debounce = clock.CreateTimer(_ => OnDebounceElapsed(current), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             watchedRoot = root;
             dirty = false;
             overflow = false;
@@ -191,22 +193,26 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
     /// Called by the consumer after it has checked whether a scan or file transaction
     /// is still running. A stale timer callback cannot rebuild a newer watch session.
     /// </summary>
-    public ModFileWatchReconfigurationResult CompleteQuietPeriod(int version)
+    public ModFileWatchReconfigurationResult CompleteQuietPeriod(ModFileWatchQuietEventArgs quiet)
     {
         string? root;
         lock (gate)
         {
-            if (disposed || watchedRoot is null || !dirty || version != changeVersion)
-                return new(false, null);
+            if (disposed || watchedRoot is null || !dirty || quiet.Session != session || quiet.Version != changeVersion)
+                return new(false, null, Accepted: false);
 
             root = watchedRoot;
             if (!overflow && !treeChanged && watchers.Count >= 2)
+            {
+                dirty = false;
                 return new(false, null);
+            }
 
             try
             {
                 StopWatchersLocked();
                 CreateWatchersLocked(root);
+                dirty = false;
                 overflow = false;
                 treeChanged = false;
                 return new(true, null);
@@ -336,6 +342,9 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
 
         QuietPeriodElapsed?.Invoke(this, args);
     }
+
+    internal void SimulateContentChangeForTests(string root) =>
+        QueueChange(root, null, overflow: false, treeChanged: false);
 
     internal void SimulateBufferOverflowForTests(string root) =>
         QueueChange(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), null, overflow: true, treeChanged: true);

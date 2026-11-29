@@ -549,11 +549,12 @@ internal static class ModEnvironmentSnapshots
         return GameEnvironment.WithLock(root, () => PreviewLocked(root, dataRoot, id));
     }
 
-    internal static ModEnvironmentSnapshotEntry[] List(string gameRoot, string dataRoot)
+    internal static ModEnvironmentSnapshotEntry[] List(string gameRoot, string dataRoot, Action? onLocked = null)
     {
         string root = GameEnvironment.Root(gameRoot);
         return GameEnvironment.WithLock(root, () =>
         {
+            onLocked?.Invoke();
             string store = SnapshotStore(root, dataRoot);
             if (!Directory.Exists(store)) return [];
             GameEnvironment.NoLinks(store);

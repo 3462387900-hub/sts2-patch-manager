@@ -15,7 +15,7 @@ internal static class ApplicationWorkflowChecks
         public void Start(string root) => Calls.Add("start:" + root);
         public void Stop() => Calls.Add("stop");
         public void DeferQuietPeriod() => Calls.Add("defer");
-        public ModFileWatchReconfigurationResult CompleteQuietPeriod(int version) => new(false, null);
+        public ModFileWatchReconfigurationResult CompleteQuietPeriod(ModFileWatchQuietEventArgs quiet) => new(false, null);
         public void Dispose() => Calls.Add("dispose");
     }
 
@@ -291,7 +291,7 @@ internal static class ApplicationWorkflowChecks
             var settled = await quiet.Task.WaitAsync(TimeSpan.FromSeconds(5));
             check(settled.Args.Version > 0 && settled.Delay >= TimeSpan.FromMilliseconds(90),
                 "MOD watcher waits for the configured quiet/debounce interval before notifying reconciliation");
-            _ = watcher.CompleteQuietPeriod(settled.Args.Version);
+            _ = watcher.CompleteQuietPeriod(settled.Args);
 
             var overflow = new TaskCompletionSource<ModFileWatchQuietEventArgs>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
@@ -301,7 +301,7 @@ internal static class ApplicationWorkflowChecks
             };
             watcher.SimulateBufferOverflowForTests(watchRoot);
             var overflowEvent = await overflow.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var rebuilt = watcher.CompleteQuietPeriod(overflowEvent.Version);
+            var rebuilt = watcher.CompleteQuietPeriod(overflowEvent);
             check(overflowEvent.Overflow && rebuilt.Recreated && rebuilt.Error is null,
                 "MOD watcher reports buffer overflow and rebuilds its filesystem watchers");
         }

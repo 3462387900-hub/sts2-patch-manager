@@ -31,8 +31,8 @@ internal sealed class ModEnvironmentSnapshotWorkflowService
         this.invalidateCaches = invalidateCaches;
     }
 
-    public ModEnvironmentSnapshotEntry[] List() =>
-        ModEnvironmentSnapshots.List(gameRoot, dataRoot);
+    public ModEnvironmentSnapshotEntry[] List(Action? onLocked = null) =>
+        ModEnvironmentSnapshots.List(gameRoot, dataRoot, onLocked);
 
     public Task<ModEnvironmentSnapshot> CreateAsync(
         string purpose = "手动快照",

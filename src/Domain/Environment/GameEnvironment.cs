@@ -65,6 +65,7 @@ public static class GameEnvironment
  }
  public static T WithLock<T>(string root,Func<T> action)
  {
+  using var local=GameRootIoScope.Acquire(root);
   using var mutex=new Mutex(false,MutexName(root));bool held=false;
   try{try{held=mutex.WaitOne(0);}catch(AbandonedMutexException){held=true;}if(!held)throw new InvalidOperationException("另一个管理器正在处理此目录，请稍后重试。");return action();}finally{if(held)mutex.ReleaseMutex();}
  }

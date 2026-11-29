@@ -70,6 +70,7 @@ public partial class MainWindow
 
     async Task<bool> DrainNeonSnapshotsAsync()
     {
+        using var ioScope = CoordinateNeonRootIo();
         // Coalesce synchronous refresh bursts and ensure the pump field is assigned first.
         await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
         while (UiThemes.IsNeon && neonWorkbenchView != null && !neonWindowClosing && !Dispatcher.HasShutdownStarted)
@@ -188,7 +189,7 @@ public partial class MainWindow
                             cache = cache with { BlockReasons = reasons };
                         }
                     }
-                    var loaded = recoveryDirty ? LoadRecoveryCacheSync(root, dataRoot) : recovery;
+                    var loaded = recoveryDirty ? LoadRecoveryCacheSync(root, dataRoot, neonFixtureDataRoot == null ? null : neonTestCacheLocked) : recovery;
                     var recoveryState = new NeonRecoverySnapshotState(loaded.Snapshots, loaded.Warning, loaded.Batch,
                         (inventory?.Mods ?? []).Where(x => !x.Enabled)
                             .OrderBy(x => ModPresentation.IsIndependentPatch(x) ? 1 : 0)

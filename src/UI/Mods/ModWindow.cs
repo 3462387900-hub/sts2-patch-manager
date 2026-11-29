@@ -681,6 +681,7 @@ public partial class MainWindow
 
  async Task RefreshModInventoryWorkflowAsync()
  {
+  using var ioScope=UiThemes.IsNeon?CoordinateNeonRootIo():null;
   if(busy)
   {
    if(modInventoryRefreshRunning&&selectedInstallRoot is string requestedRoot&&
