@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -93,7 +94,7 @@ public static class NeonMotion
     /// </summary>
     internal static double RecordingTimeScale { get; set; } = 1.0;
 
-    static TimeSpan ScaledMs(double ms) => TimeSpan.FromMilliseconds(Math.Max(1.0, ms * RecordingTimeScale));
+    internal static TimeSpan ScaledMs(double ms) => TimeSpan.FromMilliseconds(Math.Max(1.0, ms * RecordingTimeScale));
 
     internal static bool CanAnimate(FrameworkElement host) =>
         host.IsVisible && !SystemParameters.HighContrast &&
@@ -364,6 +365,112 @@ public static class NeonMotion
         translate.BeginAnimation(TranslateTransform.XProperty, SplineDouble(fromX, x, IndicatorGlideMs));
     }
 
+    /// <summary>
+    /// Smoothly glides a shared capsule across wrapped filter pills (animating X, Y, Width, Height,
+    /// and solid Background/BorderBrush color), while allowing mid-flight redirection and zero-replay count updates.
+    /// </summary>
+    internal static void PlaceSlidingPill(
+        FrameworkElement host,
+        Border pill,
+        double x,
+        double y,
+        double width,
+        double height,
+        SolidColorBrush targetBrush,
+        bool animate)
+    {
+        double clampedW = Math.Max(12.0, width);
+        double clampedH = Math.Max(18.0, height);
+        var translate = EnsureSlideTransform(pill);
+        double currentW = double.IsNaN(pill.Width) || pill.Width <= 0 ? clampedW : pill.Width;
+        double currentH = double.IsNaN(pill.Height) || pill.Height <= 0 ? clampedH : pill.Height;
+        Color targetColor = targetBrush.Color;
+
+        bool run = animate && CanAnimate(host) && pill.Visibility == Visibility.Visible;
+        if (!run)
+        {
+            pill.Width = clampedW;
+            pill.Height = clampedH;
+            translate.X = x;
+            translate.Y = y;
+            pill.BeginAnimation(FrameworkElement.WidthProperty, null);
+            pill.BeginAnimation(FrameworkElement.HeightProperty, null);
+            translate.BeginAnimation(TranslateTransform.XProperty, null);
+            translate.BeginAnimation(TranslateTransform.YProperty, null);
+            pill.Width = clampedW;
+            pill.Height = clampedH;
+            translate.X = x;
+            translate.Y = y;
+            pill.Background = targetBrush;
+            pill.BorderBrush = targetBrush;
+            return;
+        }
+
+        double fromX = translate.X;
+        double fromY = translate.Y;
+        double fromW = currentW;
+        double fromH = currentH;
+
+        if (Math.Abs(fromX - x) >= 0.25)
+            translate.BeginAnimation(TranslateTransform.XProperty, SplineDouble(fromX, x, IndicatorGlideMs));
+        else
+        {
+            translate.BeginAnimation(TranslateTransform.XProperty, null);
+            translate.X = x;
+        }
+
+        if (Math.Abs(fromY - y) >= 0.25)
+            translate.BeginAnimation(TranslateTransform.YProperty, SplineDouble(fromY, y, IndicatorGlideMs));
+        else
+        {
+            translate.BeginAnimation(TranslateTransform.YProperty, null);
+            translate.Y = y;
+        }
+
+        if (Math.Abs(fromW - clampedW) >= 0.25)
+            pill.BeginAnimation(FrameworkElement.WidthProperty, SplineDouble(fromW, clampedW, IndicatorGlideMs));
+        else
+        {
+            pill.BeginAnimation(FrameworkElement.WidthProperty, null);
+            pill.Width = clampedW;
+        }
+
+        if (Math.Abs(fromH - clampedH) >= 0.25)
+            pill.BeginAnimation(FrameworkElement.HeightProperty, SplineDouble(fromH, clampedH, IndicatorGlideMs));
+        else
+        {
+            pill.BeginAnimation(FrameworkElement.HeightProperty, null);
+            pill.Height = clampedH;
+        }
+
+        Color fromColor = pill.Background is SolidColorBrush curBrush ? curBrush.Color : targetColor;
+        if (fromColor != targetColor)
+        {
+            var mutableBg = pill.Background is SolidColorBrush { IsFrozen: false } b ? b : new SolidColorBrush(fromColor);
+            var mutableBd = pill.BorderBrush is SolidColorBrush { IsFrozen: false } bd ? bd : new SolidColorBrush(fromColor);
+            mutableBg.Color = fromColor;
+            mutableBd.Color = fromColor;
+            pill.Background = mutableBg;
+            pill.BorderBrush = mutableBd;
+            var colorAnim = SplineColor(fromColor, targetColor, IndicatorGlideMs);
+            colorAnim.Completed += (_, _) =>
+            {
+                if (pill.Background is SolidColorBrush finalCheck && finalCheck.Color == targetColor)
+                {
+                    pill.Background = targetBrush;
+                    pill.BorderBrush = targetBrush;
+                }
+            };
+            mutableBg.BeginAnimation(SolidColorBrush.ColorProperty, colorAnim);
+            mutableBd.BeginAnimation(SolidColorBrush.ColorProperty, colorAnim.Clone());
+        }
+        else
+        {
+            pill.Background = targetBrush;
+            pill.BorderBrush = targetBrush;
+        }
+    }
+
     // ========================================================================
     // CONTEXTUAL INSPECTOR OPEN / CLOSE
     // ========================================================================
@@ -373,7 +480,8 @@ public static class NeonMotion
         FrameworkElement panel,
         FrameworkElement? scrim,
         bool retargetFromClose,
-        Func<bool> isStillCurrent)
+        Func<bool> isStillCurrent,
+        FrameworkElement? overlayShadow = null)
     {
         var transform = EnsureSlideTransform(panel);
 
@@ -383,6 +491,11 @@ public static class NeonMotion
             panel.BeginAnimation(UIElement.OpacityProperty, null);
             transform.X = 0.0;
             transform.BeginAnimation(TranslateTransform.XProperty, null);
+            if (overlayShadow != null && overlayShadow.Visibility == Visibility.Visible)
+            {
+                overlayShadow.Opacity = 1.0;
+                overlayShadow.BeginAnimation(UIElement.OpacityProperty, null);
+            }
             if (scrim != null && scrim.Visibility == Visibility.Visible)
             {
                 scrim.Opacity = 1.0;
@@ -414,10 +527,23 @@ public static class NeonMotion
             transform.BeginAnimation(TranslateTransform.XProperty, null);
             panel.Opacity = 1.0;
             panel.BeginAnimation(UIElement.OpacityProperty, null);
+            if (overlayShadow != null && overlayShadow.Visibility == Visibility.Visible)
+            {
+                overlayShadow.Opacity = 1.0;
+                overlayShadow.BeginAnimation(UIElement.OpacityProperty, null);
+            }
         };
 
         transform.BeginAnimation(TranslateTransform.XProperty, slide);
         panel.BeginAnimation(UIElement.OpacityProperty, fade);
+
+        if (overlayShadow != null && overlayShadow.Visibility == Visibility.Visible)
+        {
+            double shadowFrom = retargetFromClose ? Math.Clamp(overlayShadow.Opacity, 0.0, 1.0) : fromOpacity;
+            overlayShadow.BeginAnimation(UIElement.OpacityProperty, null);
+            overlayShadow.Opacity = shadowFrom;
+            overlayShadow.BeginAnimation(UIElement.OpacityProperty, SplineDouble(shadowFrom, 1.0, fadeMs));
+        }
 
         if (scrim != null && scrim.Visibility == Visibility.Visible)
         {
@@ -440,13 +566,19 @@ public static class NeonMotion
         FrameworkElement panel,
         FrameworkElement? scrim,
         Func<bool> isStillCurrent,
-        Action onFinished)
+        Action onFinished,
+        FrameworkElement? overlayShadow = null)
     {
         var transform = EnsureSlideTransform(panel);
 
         if (!CanAnimate(host) || panel.Visibility != Visibility.Visible)
         {
             ClearAnimations(panel);
+            if (overlayShadow != null)
+            {
+                overlayShadow.Opacity = 1.0;
+                overlayShadow.BeginAnimation(UIElement.OpacityProperty, null);
+            }
             if (scrim != null)
             {
                 scrim.Opacity = 1.0;
@@ -478,6 +610,11 @@ public static class NeonMotion
         {
             if (!isStillCurrent()) return;
             ClearAnimations(panel);
+            if (overlayShadow != null)
+            {
+                overlayShadow.Opacity = 1.0;
+                overlayShadow.BeginAnimation(UIElement.OpacityProperty, null);
+            }
             if (scrim != null)
             {
                 scrim.Opacity = 1.0;
@@ -488,6 +625,18 @@ public static class NeonMotion
 
         transform.BeginAnimation(TranslateTransform.XProperty, slide);
         panel.BeginAnimation(UIElement.OpacityProperty, fade);
+
+        if (overlayShadow != null && overlayShadow.Visibility == Visibility.Visible)
+        {
+            double shadowFrom = Math.Clamp(overlayShadow.Opacity, 0.0, 1.0);
+            overlayShadow.BeginAnimation(UIElement.OpacityProperty, null);
+            overlayShadow.Opacity = shadowFrom;
+            overlayShadow.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(shadowFrom, 0.0, ScaledMs(InspectorCloseMs))
+            {
+                EasingFunction = SmoothExitEase,
+                FillBehavior = FillBehavior.HoldEnd
+            });
+        }
 
         if (scrim != null && scrim.Visibility == Visibility.Visible)
         {
@@ -506,7 +655,34 @@ public static class NeonMotion
     // JELLY TOGGLE SWITCH PHYSICS (FeelCurve jelly-toggle)
     // ========================================================================
 
-    internal static void SetJellyKnobRest(Border knob, bool isOn)
+    internal static Action<Border, string, bool, bool, double>? DebugJellyEvent;
+
+    sealed class JellyAnimState
+    {
+        public int Generation;
+        public bool IsFlipping;
+    }
+
+    static readonly ConditionalWeakTable<Border, JellyAnimState> JellyStates = new();
+
+    static JellyAnimState GetJellyState(Border knob) =>
+        JellyStates.GetOrCreateValue(knob);
+
+    internal static bool IsJellyFlipping(Border knob) =>
+        JellyStates.TryGetValue(knob, out var st) && st.IsFlipping;
+
+    static double ReadKnobX(Border knob)
+    {
+        if (knob.RenderTransform is TransformGroup tg &&
+            tg.Children.Count >= 2 &&
+            tg.Children[1] is TranslateTransform tr)
+            return tr.X;
+        if (knob.RenderTransform is TranslateTransform t)
+            return t.X;
+        return 0.0;
+    }
+
+    static void ApplyRestTransform(Border knob, bool isOn, bool emitDebug)
     {
         double restX = isOn ? JellyKnobRightX : JellyKnobLeftX;
         var (scale, translate) = EnsureScaleTranslate(knob, new Point(0.5, 0.5));
@@ -518,6 +694,16 @@ public static class NeonMotion
         scale.ScaleY = 1.0;
         translate.BeginAnimation(TranslateTransform.XProperty, null);
         translate.X = restX;
+        if (emitDebug)
+            DebugJellyEvent?.Invoke(knob, "set-rest", isOn, isOn, restX);
+    }
+
+    internal static void SetJellyKnobRest(Border knob, bool isOn)
+    {
+        var state = GetJellyState(knob);
+        state.Generation++;
+        state.IsFlipping = false;
+        ApplyRestTransform(knob, isOn, emitDebug: true);
     }
 
     /// <summary>
@@ -532,6 +718,8 @@ public static class NeonMotion
         bool isLocked)
     {
         if (isLocked) return;
+        var state = GetJellyState(knob);
+        if (state.IsFlipping) return;
 
         double restX = isOn ? JellyKnobRightX : JellyKnobLeftX;
         var (scale, translate) = EnsureScaleTranslate(knob, new Point(0.5, 0.5));
@@ -542,12 +730,21 @@ public static class NeonMotion
             return;
         }
 
+        int myGen = ++state.Generation;
         double currentW = double.IsNaN(knob.Width) ? JellyKnobRestWidth : knob.Width;
         double currentX = translate.X;
         double currentSy = scale.ScaleY;
 
+        knob.BeginAnimation(FrameworkElement.WidthProperty, null);
+        knob.Width = currentW;
+        translate.BeginAnimation(TranslateTransform.XProperty, null);
+        translate.X = currentX;
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        scale.ScaleY = currentSy;
+
         if (isPressed)
         {
+            DebugJellyEvent?.Invoke(knob, "press", isOn, isOn, currentX);
             double targetW = JellyKnobPressWidth;
             double delta = targetW - JellyKnobRestWidth;
             double targetX = isOn ? (restX - delta) : restX;
@@ -558,6 +755,7 @@ public static class NeonMotion
         }
         else
         {
+            DebugJellyEvent?.Invoke(knob, "release", isOn, isOn, currentX);
             var aw = new DoubleAnimation(currentW, JellyKnobRestWidth, ScaledMs(JellyReleaseMs))
             {
                 EasingFunction = TactileSpringEase,
@@ -575,12 +773,9 @@ public static class NeonMotion
             };
             aw.Completed += (_, _) =>
             {
-                knob.Width = JellyKnobRestWidth;
-                knob.BeginAnimation(FrameworkElement.WidthProperty, null);
-                translate.X = restX;
-                translate.BeginAnimation(TranslateTransform.XProperty, null);
-                scale.ScaleY = 1.0;
-                scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                if (state.Generation != myGen || state.IsFlipping) return;
+                DebugJellyEvent?.Invoke(knob, "release-completed", isOn, isOn, restX);
+                ApplyRestTransform(knob, isOn, emitDebug: false);
             };
             knob.BeginAnimation(FrameworkElement.WidthProperty, aw);
             translate.BeginAnimation(TranslateTransform.XProperty, ax);
@@ -601,35 +796,52 @@ public static class NeonMotion
         bool toOn,
         bool isLocked)
     {
+        var state = GetJellyState(knob);
         Color fromColor = (isLocked ? NeonPalette.SageLockedToggle : fromOn ? NeonPalette.Sage : NeonPalette.BorderMedium).Color;
         Color toColor = (isLocked ? NeonPalette.SageLockedToggle : toOn ? NeonPalette.Sage : NeonPalette.BorderMedium).Color;
 
         if (fromOn == toOn || !CanAnimate(host))
         {
+            state.Generation++;
+            state.IsFlipping = false;
             track.Background = isLocked ? NeonPalette.SageLockedToggle : toOn ? NeonPalette.Sage : NeonPalette.BorderMedium;
-            SetJellyKnobRest(knob, toOn);
+            ApplyRestTransform(knob, toOn, emitDebug: true);
             return;
         }
 
-        double fromX = fromOn ? JellyKnobRightX : JellyKnobLeftX;
+        int myGen = ++state.Generation;
+        state.IsFlipping = true;
+
         double toX = toOn ? JellyKnobRightX : JellyKnobLeftX;
         double dir = toOn ? 1.0 : -1.0;
         var (scale, translate) = EnsureScaleTranslate(knob, new Point(0.5, 0.5));
 
+        double liveX = translate.X;
+        double startX = double.IsNaN(liveX)
+            ? (fromOn ? JellyKnobRightX : JellyKnobLeftX)
+            : Math.Clamp(liveX, JellyKnobLeftX - 1.5, JellyKnobRightX + 1.5);
+        double liveW = knob.Width;
+        double startW = double.IsNaN(liveW)
+            ? JellyKnobRestWidth
+            : Math.Clamp(liveW, 13.0, 22.0);
+        double startSy = Math.Clamp(scale.ScaleY, 0.82, 1.12);
+        Color startColor = track.Background is SolidColorBrush liveSb ? liveSb.Color : fromColor;
+
         // 1. Track color morph
-        var trackBrush = new SolidColorBrush(fromColor);
+        var trackBrush = new SolidColorBrush(startColor);
         track.Background = trackBrush;
-        var colorAnim = SplineColor(fromColor, toColor, 235);
+        var colorAnim = SplineColor(startColor, toColor, 235);
         colorAnim.Completed += (_, _) =>
         {
+            if (state.Generation != myGen) return;
             track.Background = isLocked ? NeonPalette.SageLockedToggle : toOn ? NeonPalette.Sage : NeonPalette.BorderMedium;
         };
         trackBrush.BeginAnimation(SolidColorBrush.ColorProperty, colorAnim);
 
         // 2. Knob horizontal glide with gentle overshoot & damped settle
-        double midX = toOn ? (fromX + (toX - fromX) * 0.36) : (fromX + (toX - fromX) * 0.54);
+        double midX = toOn ? (startX + (toX - startX) * 0.36) : (startX + (toX - startX) * 0.54);
         var xAnim = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.HoldEnd };
-        xAnim.KeyFrames.Add(new DiscreteDoubleKeyFrame(fromX, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        xAnim.KeyFrames.Add(new DiscreteDoubleKeyFrame(startX, KeyTime.FromTimeSpan(TimeSpan.Zero)));
         xAnim.KeyFrames.Add(new SplineDoubleKeyFrame(midX, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.32)), SpringLaunchSpline));
         xAnim.KeyFrames.Add(new SplineDoubleKeyFrame(toX + dir * 2.0, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.58)), SpringLaunchSpline));
         xAnim.KeyFrames.Add(new SplineDoubleKeyFrame(toX - dir * 0.5, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.80)), SpringSettleSpline));
@@ -637,7 +849,7 @@ public static class NeonMotion
 
         // 3. Knob pill width: stretch mid-flight -> hold gelatin momentum -> compact landing squish -> elastic settle
         var wAnim = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.HoldEnd };
-        wAnim.KeyFrames.Add(new DiscreteDoubleKeyFrame(JellyKnobRestWidth, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        wAnim.KeyFrames.Add(new DiscreteDoubleKeyFrame(startW, KeyTime.FromTimeSpan(TimeSpan.Zero)));
         wAnim.KeyFrames.Add(new SplineDoubleKeyFrame(JellyKnobFlightWidth, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.28)), SpringLaunchSpline));
         wAnim.KeyFrames.Add(new SplineDoubleKeyFrame(20.2, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.44)), SnappyOutSpline));
         wAnim.KeyFrames.Add(new SplineDoubleKeyFrame(13.6, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.66)), SpringSettleSpline));
@@ -646,18 +858,29 @@ public static class NeonMotion
 
         // 4. Volume-preserving vertical squash & bounce
         var syAnim = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.HoldEnd };
-        syAnim.KeyFrames.Add(new DiscreteDoubleKeyFrame(1.0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        syAnim.KeyFrames.Add(new DiscreteDoubleKeyFrame(startSy, KeyTime.FromTimeSpan(TimeSpan.Zero)));
         syAnim.KeyFrames.Add(new SplineDoubleKeyFrame(0.85, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.28)), SpringLaunchSpline));
         syAnim.KeyFrames.Add(new SplineDoubleKeyFrame(0.88, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.44)), SnappyOutSpline));
         syAnim.KeyFrames.Add(new SplineDoubleKeyFrame(1.10, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.66)), SpringSettleSpline));
         syAnim.KeyFrames.Add(new SplineDoubleKeyFrame(0.97, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs * 0.84)), SpringSettleSpline));
         syAnim.KeyFrames.Add(new SplineDoubleKeyFrame(1.0, KeyTime.FromTimeSpan(ScaledMs(JellyToggleFlipMs)), SnappyOutSpline));
 
-        xAnim.Completed += (_, _) => SetJellyKnobRest(knob, toOn);
+        DebugJellyEvent?.Invoke(knob, "flip", fromOn, toOn, startX);
+        xAnim.Completed += (_, _) =>
+        {
+            if (state.Generation != myGen) return;
+            state.IsFlipping = false;
+            DebugJellyEvent?.Invoke(knob, "flip-completed", fromOn, toOn, ReadKnobX(knob));
+            ApplyRestTransform(knob, toOn, emitDebug: true);
+        };
 
-        knob.Width = JellyKnobRestWidth;
-        translate.X = fromX;
-        scale.ScaleY = 1.0;
+        knob.BeginAnimation(FrameworkElement.WidthProperty, null);
+        translate.BeginAnimation(TranslateTransform.XProperty, null);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+
+        knob.Width = startW;
+        translate.X = startX;
+        scale.ScaleY = startSy;
 
         translate.BeginAnimation(TranslateTransform.XProperty, xAnim);
         knob.BeginAnimation(FrameworkElement.WidthProperty, wAnim);

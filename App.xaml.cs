@@ -96,6 +96,7 @@ public partial class App : Application
             if(e.Args.Length==0)_=window.CleanupOnNormalLaunchAsync();
             if(e.Args.Contains("--capture-neon-workbench")) { await window.CaptureNeonWorkbenchAsync(e.Args[1],e.Args[2]); Shutdown(); }
             if(e.Args.Contains("--capture-neon-motion")) { await window.CaptureNeonMotionAsync(e.Args[1],e.Args[2]); Shutdown(); }
+            if(e.Args.Contains("--capture-neon-toggle-repro")) { await window.CaptureNeonToggleReproAsync(e.Args[1],e.Args[2],e.Args.Contains("--record-only-trace")); Shutdown(); }
             if(e.Args.Contains("--capture-coop-actions")) { await window.CaptureCoopActionsAsync(e.Args[1],e.Args[2],e.Args[3],e.Args[4]); Shutdown(); }
             if(e.Args.Contains("--capture-coop")) { await window.CheckCoopAsync(e.Args.Last(),true); Shutdown(); }
             if(e.Args.Contains("--capture-updates")) { await window.CaptureUpdateChecksAsync(e.Args.Last()); Shutdown(); }

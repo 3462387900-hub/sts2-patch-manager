@@ -16,8 +16,9 @@ internal sealed partial class NeonWorkbenchView
     TextBlock? neonPageLabel;
     Button? neonPageFirst, neonPagePrevious, neonPageNext, neonPageLast;
     int neonCurrentTotalPages = 1;
+    internal Action<string, string>? DebugRowLifecycleEvent;
     sealed record PageRow(NeonWorkbenchRow Row, Border Element, bool Running,
-        bool Highlighted, NeonInlineToggleStatus? InlineStatus);
+        bool Highlighted, NeonInlineToggleStatus? InlineStatus, bool IsAltRow);
 
     internal int NeonRealizedModRows => neonPageRows.Count;
     internal long NeonModRowBuildCount => neonRowBuildCount;
@@ -26,6 +27,7 @@ internal sealed partial class NeonWorkbenchView
 
     void ResetNeonListChildren()
     {
+        ClearVisualSortHold();
         deskContentStack.Children.Clear();
         visibleRowVisuals.Clear();
         neonPageRows.Clear();
@@ -33,7 +35,7 @@ internal sealed partial class NeonWorkbenchView
     }
 
     // Only visible inputs participate: inspector data is always obtained from the latest snapshot.
-    // A reused row's event closures still refer to an equivalent ManagedMod, never a moved path.
+    // A reused row's event closures still refer to visual.CurrentRow (updated in place when manifest moves).
     static bool SameMod(ManagedMod a, ManagedMod b) =>
         (a with { Dependencies = b.Dependencies }) == b &&
         a.Dependencies.SequenceEqual(b.Dependencies);
@@ -63,39 +65,101 @@ internal sealed partial class NeonWorkbenchView
     bool NeonHighlighted(NeonWorkbenchRow row) =>
         string.Equals(highlightedModId, row.Mod.Id, StringComparison.OrdinalIgnoreCase);
 
-    void RememberNeonPageRow(NeonWorkbenchRow row, Border element) =>
+    void RememberNeonPageRow(NeonWorkbenchRow row, Border element, bool isAltRow) =>
         neonPageRows[row.Mod.Manifest] = new(row, element, currentSnapshot?.GameRunning == true,
-            NeonHighlighted(row), GetInlineToggleStatus(row.Mod.Id));
+            NeonHighlighted(row), GetInlineToggleStatus(row.Mod.Id), isAltRow);
+
+    bool TryBuildPinnedVisualPage(NeonWorkbenchRow[] filtered, out NeonWorkbenchRow[] page, out int totalPages)
+    {
+        page = [];
+        totalPages = Math.Max(1, (filtered.Length + NeonModPageSize - 1) / NeonModPageSize);
+        var hold = deferredVisualSortHold;
+        if (hold == null || currentSnapshot == null)
+            return false;
+
+        if (neonExplicitPage ||
+            activeTab != "workbench" ||
+            workbenchMode != "list" ||
+            hold.Filter != activeFilter ||
+            hold.Search != searchBox.Text ||
+            hold.SortBy != sortBy ||
+            !string.Equals(hold.GameRoot, currentSnapshot.GameRoot, StringComparison.OrdinalIgnoreCase) ||
+            neonModPage != hold.PinnedPage)
+        {
+            ClearVisualSortHold();
+            return false;
+        }
+
+        var byId = filtered
+            .GroupBy(r => r.Mod.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var allById = currentSnapshot.AllRows
+            .GroupBy(r => r.Mod.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        var pinned = new List<NeonWorkbenchRow>(hold.PinnedPageIds.Length);
+        foreach (string id in hold.PinnedPageIds)
+        {
+            if (byId.TryGetValue(id, out var row))
+                pinned.Add(row);
+            else if (id.Equals(hold.AnchorModId, StringComparison.OrdinalIgnoreCase) &&
+                     allById.TryGetValue(id, out var anchorRow))
+                pinned.Add(anchorRow);
+        }
+        if (pinned.Count == 0 || !pinned.Any(r => r.Mod.Id.Equals(hold.AnchorModId, StringComparison.OrdinalIgnoreCase)))
+        {
+            ClearVisualSortHold();
+            return false;
+        }
+
+        totalPages = Math.Max(totalPages, hold.PinnedPage);
+        neonModPage = hold.PinnedPage;
+        page = pinned.ToArray();
+        return true;
+    }
 
     void ReconcileNeonListPage(NeonWorkbenchRow[] filtered, bool cascade)
     {
-        int pages = Math.Max(1, (filtered.Length + NeonModPageSize - 1) / NeonModPageSize);
-        // If a selected row on the current page moves during sort/filter/toggle, keep it reachable.
-        if (!neonExplicitPage && selectedModId != null &&
-            neonPageRows.Values.Any(x => x.Row.Mod.Id.Equals(selectedModId, StringComparison.OrdinalIgnoreCase)))
+        NeonWorkbenchRow[] page;
+        int pages;
+        if (!TryBuildPinnedVisualPage(filtered, out page, out pages))
         {
-            int selectedIndex = Array.FindIndex(filtered, x => x.Mod.Id.Equals(selectedModId, StringComparison.OrdinalIgnoreCase));
-            if (selectedIndex >= 0) neonModPage = selectedIndex / NeonModPageSize + 1;
+            pages = Math.Max(1, (filtered.Length + NeonModPageSize - 1) / NeonModPageSize);
+            // If a selected row on the current page moves during sort/filter/toggle, keep it reachable.
+            if (!neonExplicitPage && selectedModId != null &&
+                neonPageRows.Values.Any(x => x.Row.Mod.Id.Equals(selectedModId, StringComparison.OrdinalIgnoreCase)))
+            {
+                int selectedIndex = Array.FindIndex(filtered, x => x.Mod.Id.Equals(selectedModId, StringComparison.OrdinalIgnoreCase));
+                if (selectedIndex >= 0) neonModPage = selectedIndex / NeonModPageSize + 1;
+            }
+            neonModPage = Math.Clamp(neonModPage, 1, pages);
+            page = filtered.Skip((neonModPage - 1) * NeonModPageSize).Take(NeonModPageSize).ToArray();
         }
-        neonModPage = Math.Clamp(neonModPage, 1, pages);
-        var page = filtered.Skip((neonModPage - 1) * NeonModPageSize).Take(NeonModPageSize).ToArray();
-        var keys = page.Select(x => x.Mod.Manifest).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var key in neonPageRows.Keys.Where(k => !keys.Contains(k)).ToArray())
+        var ids = page.Select(x => x.Mod.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in neonPageRows.Where(kv => !ids.Contains(kv.Value.Row.Mod.Id)).Select(kv => kv.Key).ToArray())
         {
+            DebugRowLifecycleEvent?.Invoke(neonPageRows[key].Row.Mod.Id, "detach");
             deskContentStack.Children.Remove(neonPageRows[key].Element);
             neonPageRows.Remove(key);
         }
+
+        var oldById = neonPageRows.Values
+            .GroupBy(x => x.Row.Mod.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
         var desired = new List<UIElement>(page.Length + 1);
         // Maintain the existing ID-keyed visual map only for the currently realized rows.
         var oldVisuals = visibleRowVisuals.ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
         visibleRowVisuals.Clear();
+        bool runningNow = currentSnapshot?.GameRunning == true;
         for (int i = 0; i < page.Length; i++)
         {
             var row = page[i];
+            bool isAltRow = (i % 2) == 1;
             Border element;
             if (neonPageRows.TryGetValue(row.Mod.Manifest, out var old) &&
-                old.Running == (currentSnapshot?.GameRunning == true) &&
+                old.Running == runningNow &&
+                old.IsAltRow == isAltRow &&
                 old.Highlighted == NeonHighlighted(row) &&
                 old.InlineStatus == GetInlineToggleStatus(row.Mod.Id) &&
                 SameVisualRow(old.Row, row) &&
@@ -105,13 +169,27 @@ internal sealed partial class NeonWorkbenchView
                 visuals.Check.IsChecked = checkedModFolders.Contains(row.Mod.Folder);
                 visibleRowVisuals[row.Mod.Id] = visuals;
             }
+            else if (oldById.TryGetValue(row.Mod.Id, out var sameIdOld) &&
+                     oldVisuals.TryGetValue(row.Mod.Id, out var existingVisual) &&
+                     ReferenceEquals(existingVisual.Outer, sameIdOld.Element))
+            {
+                if (!string.Equals(sameIdOld.Row.Mod.Manifest, row.Mod.Manifest, StringComparison.OrdinalIgnoreCase))
+                    neonPageRows.Remove(sameIdOld.Row.Mod.Manifest);
+                UpdateModRowInPlace(existingVisual, row, isAltRow);
+                element = existingVisual.Outer;
+                visibleRowVisuals[row.Mod.Id] = existingVisual;
+            }
             else
             {
-                if (old != null) deskContentStack.Children.Remove(old.Element);
-                element = BuildModRowElement(row);
+                if (old != null)
+                {
+                    DebugRowLifecycleEvent?.Invoke(row.Mod.Id, "detach");
+                    deskContentStack.Children.Remove(old.Element);
+                }
+                element = BuildModRowElement(row, isAltRow);
                 if (cascade) NeonMotion.PlayCascadeReveal(this, element, i);
             }
-            RememberNeonPageRow(row, element);
+            RememberNeonPageRow(row, element, isAltRow);
             desired.Add(element);
         }
         if (pages > 1)
@@ -139,12 +217,24 @@ internal sealed partial class NeonWorkbenchView
 
         var keep = desired.ToHashSet();
         for (int i = deskContentStack.Children.Count - 1; i >= 0; i--)
-            if (!keep.Contains(deskContentStack.Children[i])) deskContentStack.Children.RemoveAt(i);
+            if (!keep.Contains(deskContentStack.Children[i]))
+            {
+                if (deskContentStack.Children[i] is Border rb && rb.Tag is string rId)
+                    DebugRowLifecycleEvent?.Invoke(rId, "detach");
+                deskContentStack.Children.RemoveAt(i);
+            }
         for (int i = 0; i < desired.Count; i++)
         {
             if (i < deskContentStack.Children.Count && ReferenceEquals(deskContentStack.Children[i], desired[i])) continue;
             int oldIndex = deskContentStack.Children.IndexOf(desired[i]);
-            if (oldIndex >= 0) deskContentStack.Children.RemoveAt(oldIndex);
+            if (oldIndex >= 0)
+            {
+                if (desired[i] is Border mb && mb.Tag is string mId)
+                    DebugRowLifecycleEvent?.Invoke(mId, "move-detach");
+                deskContentStack.Children.RemoveAt(oldIndex);
+            }
+            if (desired[i] is Border ib && ib.Tag is string iId)
+                DebugRowLifecycleEvent?.Invoke(iId, "insert");
             deskContentStack.Children.Insert(i, desired[i]);
         }
         UpdateRowSelectionVisualsOnly();

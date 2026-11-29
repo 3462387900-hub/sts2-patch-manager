@@ -162,9 +162,64 @@ internal sealed partial class NeonWorkbenchView : Grid
     bool lastSnapshotHadInventory;
     bool lastSnapshotWasScanning;
     string? lastTrackedGameRoot;
+    internal const int SlowToggleFeedbackDelayMs = 300;
+    internal const int VisualSortHoldMs = 450;
+
+    sealed class InFlightToggleState
+    {
+        public required string ModId;
+        public required string ModName;
+        public required bool OriginalEnabled;
+        public required bool TargetEnabled;
+        public required DispatcherTimer SlowTimer;
+        public bool SlowHintShown;
+        public bool AwaitingSnapshotCommit;
+        public DispatcherTimer? CommitFallbackTimer;
+    }
+
+    sealed class DeferredVisualSortHold
+    {
+        public required string AnchorModId;
+        public required int PinnedPage;
+        public required string[] PinnedPageIds;
+        public required string Filter;
+        public required string Search;
+        public required string SortBy;
+        public required string? GameRoot;
+        public required DispatcherTimer ReleaseTimer;
+        public bool TimerElapsedWhileInFlight;
+    }
+
+    sealed class ModRowVisual
+    {
+        public required NeonWorkbenchRow CurrentRow;
+        public required Border Outer;
+        public required Border LeftBar;
+        public required Grid ContentGrid;
+        public required Border EmblemHost;
+        public required TextBlock NameText;
+        public required TextBlock IdText;
+        public required StackPanel SubRow;
+        public required ContentControl SignalsHost;
+        public required ContentControl LockChipHost;
+        public required Border SlowPendingBadge;
+        public required TextBlock SlowPendingLabel;
+        public required Button ToggleButton;
+        public required Border ToggleTrack;
+        public required Border ToggleKnob;
+        public required CheckBox Check;
+        public required Button DetailButton;
+        public bool ToggleVisualOn;
+        public bool ToggleIsLocked;
+        public bool IsAltRow;
+    }
+
     readonly Dictionary<string, bool> lastModEnabledById = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, bool> pendingModFlipPrevState = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, NeonInlineToggleStatus> inlineToggleStatuses = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, InFlightToggleState> inFlightToggles = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> recentlySingleToggledIds = new(StringComparer.OrdinalIgnoreCase);
+    DeferredVisualSortHold? deferredVisualSortHold;
     readonly Dictionary<string, NeonInspectorResolutionReceipt> inspectorReceipts = new(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<string> animatedReceiptIds = new(StringComparer.OrdinalIgnoreCase);
     bool? pendingDepFilterPrevOnlyIssues;
@@ -174,7 +229,7 @@ internal sealed partial class NeonWorkbenchView : Grid
     int lastNavAcquireCount;
     readonly Dictionary<string, int> lastFilterCounts = new(StringComparer.Ordinal);
     readonly TranslateTransform inspectorSlideTransform = new();
-    readonly Dictionary<string, (Border Outer, Border LeftBar, bool HasDanger, bool HasWarn, CheckBox Check)> visibleRowVisuals = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, ModRowVisual> visibleRowVisuals = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, (int Count, long Bytes)> modFileStatsCache = new(StringComparer.OrdinalIgnoreCase);
 
     // Persistent topbar controls
@@ -211,6 +266,8 @@ internal sealed partial class NeonWorkbenchView : Grid
     // Persistent workbench split & toolbar (SearchTextBox NEVER remounts!)
     readonly Grid splitBodyGrid;
     readonly ColumnDefinition splitGapCol, splitInspectorCol;
+    readonly Border workbenchMainCard;
+    readonly Border workbenchMainShadow;
     readonly TextBox searchBox;
     readonly TextBlock searchPlaceholder;
     readonly Border searchKbdHint;
@@ -219,6 +276,9 @@ internal sealed partial class NeonWorkbenchView : Grid
     readonly Border modeSegThumb;
     readonly Button modeListButton, modeDepsButton;
     readonly ComboBox sortCombo;
+    readonly Grid filterPillsHost;
+    readonly Border filterActivePill;
+    string? lastPositionedFilterId;
     readonly WrapPanel filterPillsPanel;
     readonly Dictionary<string, (Button Btn, TextBlock Label, TextBlock Count)> filterPillControls = new(StringComparer.Ordinal);
     readonly TextBlock listSummaryMeta;
@@ -231,8 +291,9 @@ internal sealed partial class NeonWorkbenchView : Grid
     readonly Border batchDock;
     readonly TextBlock batchCountText, batchHiddenWarnText;
 
-    // Persistent inspector pane + narrow scrim
+    // Persistent inspector pane + narrow scrim & overlay shadow
     readonly Border inspectorScrim;
+    readonly Border inspectorOverlayShadow;
     readonly Border inspectorPane;
     readonly Grid inspectorHeadGrid;
     readonly ScrollViewer inspectorScroll;
@@ -270,10 +331,15 @@ internal sealed partial class NeonWorkbenchView : Grid
     internal ContentControl SecondaryTabHostControl => secondaryTabHost;
     internal string ActiveTab => activeTab;
     internal Border LaunchGateControl => launchGateBorder;
+    internal Border LaunchGateShadowControl => launchGateShadow;
+    internal Border WorkbenchMainCardControl => workbenchMainCard;
+    internal Border WorkbenchMainShadowControl => workbenchMainShadow;
     internal Border WatcherBannerControl => watcherBanner;
     internal Border TopbarControl => topbarBorder;
     internal Grid WorkbenchStageControl => workbenchStage;
     internal Border InspectorPaneControl => inspectorPane;
+    internal Border InspectorOverlayShadowControl => inspectorOverlayShadow;
+    internal Border InspectorFootControl => inspectorFootBorder;
     internal TranslateTransform InspectorSlideTransform => inspectorSlideTransform;
     internal Border ModalBackdropControl => modalBackdrop;
     internal StackPanel DeskContentControl => deskContentStack;
@@ -287,6 +353,7 @@ internal sealed partial class NeonWorkbenchView : Grid
     internal TextBlock EnvPathLabelControl => envPathLabel;
     internal string? SelectedModId => selectedModId;
     internal string ActiveFilter => activeFilter;
+    internal Border FilterActivePillControl => filterActivePill;
     internal string WorkbenchMode => workbenchMode;
     internal NeonWorkbenchSnapshot? CurrentSnapshot => currentSnapshot;
     internal bool IsModalOpen => modalOpenLogical;
@@ -307,6 +374,13 @@ internal sealed partial class NeonWorkbenchView : Grid
     internal bool IsInspectorOpen => selectedModId != null && inspectorPane.Visibility == Visibility.Visible && !inspectorClosing;
     internal bool IsInspectorVisuallyVisible => inspectorPane.Visibility == Visibility.Visible;
     internal bool IsInspectorClosing => inspectorClosing;
+
+    internal Button? TryGetModRowToggleButton(string modId) =>
+        visibleRowVisuals.TryGetValue(modId, out var v) ? v.ToggleButton : null;
+    internal Border? TryGetModRowSlowBadge(string modId) =>
+        visibleRowVisuals.TryGetValue(modId, out var v) ? v.SlowPendingBadge : null;
+    internal Border? TryGetModRowToggleKnob(string modId) =>
+        visibleRowVisuals.TryGetValue(modId, out var v) ? v.ToggleKnob : null;
 
     public bool DemoUtilityControlsVisible
     {
@@ -608,19 +682,19 @@ internal sealed partial class NeonWorkbenchView : Grid
         workbenchStage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Launch gate
         workbenchStage.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Split body
 
-        // Adaptive Pre-Flight Launch Gate (shadow on sibling layer so card text stays 100% razor-sharp at 125% DPI)
+        // Adaptive Pre-Flight Launch Gate (flat status band, uniform 6px corner radius, zero drop shadow)
         launchGateStack = new StackPanel();
         var launchGateHost = new Grid { Margin = new Thickness(18, 12, 18, 0) };
         launchGateShadow = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(6),
             Background = NeonPalette.BgSurface,
             IsHitTestVisible = false,
             Visibility = Visibility.Collapsed
         };
         launchGateBorder = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(6),
             Background = NeonPalette.BgSurface,
             BorderBrush = NeonPalette.BorderSubtle,
             BorderThickness = new Thickness(1),
@@ -631,15 +705,29 @@ internal sealed partial class NeonWorkbenchView : Grid
         workbenchStage.Children.Add(launchGateHost);
 
         // Split Body: Workbench Main + Contextual Causal Inspector
-        splitBodyGrid = new Grid { Margin = new Thickness(18, 12, 18, 12), ClipToBounds = true };
+        splitBodyGrid = new Grid { Margin = new Thickness(18, 12, 18, 14) };
         splitBodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         splitGapCol = new ColumnDefinition { Width = new GridLength(0) };
         splitInspectorCol = new ColumnDefinition { Width = new GridLength(0) };
         splitBodyGrid.ColumnDefinitions.Add(splitGapCol);
         splitBodyGrid.ColumnDefinitions.Add(splitInspectorCol);
 
-        // Left: Workbench Main Card
-        var workbenchMainCard = new Border
+        // Left: Unified Workbench Panel (Search + Filters + MOD List in one 10px rounded frame with subtle bottom shadow)
+        workbenchMainShadow = new Border
+        {
+            Background = NeonPalette.BgSurface,
+            CornerRadius = new CornerRadius(10),
+            IsHitTestVisible = false,
+            Effect = new DropShadowEffect
+            {
+                Color = (Color)ColorConverter.ConvertFromString("#1B201D"),
+                Direction = 270,
+                BlurRadius = 14,
+                ShadowDepth = 2,
+                Opacity = 0.055
+            }
+        };
+        workbenchMainCard = new Border
         {
             Background = NeonPalette.BgSurface,
             BorderBrush = NeonPalette.BorderSubtle,
@@ -647,6 +735,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             CornerRadius = new CornerRadius(10),
             ClipToBounds = true
         };
+        AttachRoundedCornerClip(workbenchMainCard, 10.0);
         var workbenchMainGrid = new Grid();
         workbenchMainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         workbenchMainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -654,8 +743,8 @@ internal sealed partial class NeonWorkbenchView : Grid
         // ---- PERSISTENT DESK TOOLBAR (NEVER REMOUNTED!) ----
         var toolbarBorder = new Border
         {
-            Background = NeonPalette.BgSurface,
-            BorderBrush = NeonPalette.BorderSubtle,
+            Background = Brushes.Transparent,
+            BorderBrush = NeonPalette.RowDivider,
             BorderThickness = new Thickness(0, 0, 0, 1),
             Padding = new Thickness(14, 10, 14, 10),
             SnapsToDevicePixels = true
@@ -777,14 +866,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             IsHitTestVisible = false,
             SnapsToDevicePixels = false,
             UseLayoutRounding = false,
-            Visibility = Visibility.Collapsed,
-            Effect = new DropShadowEffect
-            {
-                Color = (Color)ColorConverter.ConvertFromString("#1B201D"),
-                BlurRadius = 4,
-                ShadowDepth = 1,
-                Opacity = 0.08
-            }
+            Visibility = Visibility.Collapsed
         };
         var modeSegCanvas = new Canvas { IsHitTestVisible = false, Height = 26 };
         modeSegCanvas.Children.Add(modeSegThumb);
@@ -833,6 +915,24 @@ internal sealed partial class NeonWorkbenchView : Grid
         filterStrip.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         filterStrip.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+        filterPillsHost = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        filterActivePill = new Border
+        {
+            Height = 25,
+            CornerRadius = new CornerRadius(12.5),
+            Background = NeonPalette.InkPrimary,
+            BorderBrush = NeonPalette.InkPrimary,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false,
+            SnapsToDevicePixels = false,
+            UseLayoutRounding = false,
+            Visibility = Visibility.Collapsed
+        };
+        var filterPillCanvas = new Canvas { IsHitTestVisible = false };
+        filterPillCanvas.Children.Add(filterActivePill);
+
         filterPillsPanel = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         foreach (var (id, label) in new[]
         {
@@ -847,7 +947,10 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             filterPillsPanel.Children.Add(BuildFilterPill(id, label));
         }
-        filterStrip.Children.Add(filterPillsPanel);
+        filterPillsPanel.SizeChanged += (_, _) => PositionFilterActivePill(animate: false);
+        filterPillsHost.Children.Add(filterPillCanvas);
+        filterPillsHost.Children.Add(filterPillsPanel);
+        filterStrip.Children.Add(filterPillsHost);
 
         listSummaryMeta = NeonWidgets.Text("显示 0 / 0 项", 11.5, NeonPalette.InkMuted);
         listSummaryMeta.VerticalAlignment = VerticalAlignment.Center;
@@ -1037,7 +1140,10 @@ internal sealed partial class NeonWorkbenchView : Grid
         Grid.SetRow(contentOverlayGrid, 1);
         workbenchMainGrid.Children.Add(contentOverlayGrid);
         workbenchMainCard.Child = workbenchMainGrid;
-        splitBodyGrid.Children.Add(workbenchMainCard);
+        var workbenchMainHost = new Grid();
+        workbenchMainHost.Children.Add(workbenchMainShadow);
+        workbenchMainHost.Children.Add(workbenchMainCard);
+        splitBodyGrid.Children.Add(workbenchMainHost);
 
         // Right: Contextual Causal Inspector Pane
         inspectorHeadGrid = new Grid();
@@ -1091,6 +1197,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             RenderTransform = inspectorSlideTransform,
             Child = inspectorLayout
         };
+        AttachRoundedCornerClip(inspectorPane, 10.0);
         Grid.SetColumn(inspectorPane, 2);
         splitBodyGrid.Children.Add(inspectorPane);
 
@@ -1179,7 +1286,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         Children.Add(appShell);
 
         // ====================================================================
-        // LAYER 1: Narrow-window Inspector Scrim
+        // LAYER 1: Narrow-window Inspector Scrim & Overlay Floating Shadow
         // ====================================================================
         inspectorScrim = new Border
         {
@@ -1189,6 +1296,29 @@ internal sealed partial class NeonWorkbenchView : Grid
         inspectorScrim.MouseLeftButtonDown += (_, _) => CloseInspector();
         Panel.SetZIndex(inspectorScrim, 40);
         Children.Add(inspectorScrim);
+
+        inspectorOverlayShadow = new Border
+        {
+            Width = 392,
+            Background = NeonPalette.BgSurface,
+            CornerRadius = new CornerRadius(10),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Margin = new Thickness(0, 62, 10, 40),
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+            RenderTransform = inspectorSlideTransform,
+            Effect = new DropShadowEffect
+            {
+                Color = (Color)ColorConverter.ConvertFromString("#1B201D"),
+                Direction = 270,
+                BlurRadius = 22,
+                ShadowDepth = 6,
+                Opacity = 0.16
+            }
+        };
+        Panel.SetZIndex(inspectorOverlayShadow, 49);
+        Children.Add(inspectorOverlayShadow);
 
         // ====================================================================
         // LAYER 2: Tools / Environment / Settings Slide-Over Drawer
@@ -1246,6 +1376,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             ApplyNeonComboStyle();
             PositionNavIndicator(animate: false);
             PositionModeSegThumb(animate: false);
+            PositionFilterActivePill(animate: false);
         };
         UpdateNavTabStyles(animateIndicator: false);
         UpdateModeSwitchStyles();
@@ -1348,7 +1479,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             Height = 25,
             Padding = new Thickness(9, 0, 9, 0),
-            Margin = new Thickness(0, 0, 5, 0),
+            Margin = new Thickness(0, 1, 5, 1),
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(1),
@@ -1356,13 +1487,15 @@ internal sealed partial class NeonWorkbenchView : Grid
             Content = inner,
             Template = CreateFilterPillTemplate()
         };
+        if (TryFindResource("NeonFocusVisual") is Style focusStyle)
+            btn.FocusVisualStyle = focusStyle;
         AutomationProperties.SetName(btn, labelText);
         btn.Click += (_, _) =>
         {
             if (activeFilter == filterId) return;
             activeFilter = filterId;
             neonModPage = 1;
-            UpdateFilterPillVisuals();
+            UpdateFilterPillVisuals(animatePill: true);
             RenderWorkbenchContent(preserveScroll: false, animateSettle: true);
         };
         filterPillControls[filterId] = (btn, label, count);
@@ -1449,6 +1582,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         bool prevWasScanning = sameGameRoot && lastSnapshotWasScanning;
         if (!sameGameRoot)
         {
+            ClearVisualSortHold();
             ResetNeonListChildren();
             neonModPage = 1;
             checkedModFolders.Clear();
@@ -1459,7 +1593,9 @@ internal sealed partial class NeonWorkbenchView : Grid
             lastTrackedGameRoot = snapshot.GameRoot;
             lastModEnabledById.Clear();
             pendingModFlipPrevState.Clear();
+            recentlySingleToggledIds.Clear();
             inlineToggleStatuses.Clear();
+            ClearAllInFlightToggles();
             inspectorReceipts.Clear();
             animatedReceiptIds.Clear();
             modFileStatsCache.Clear();
@@ -1474,9 +1610,20 @@ internal sealed partial class NeonWorkbenchView : Grid
             {
                 foreach (var row in snapshot.AllRows)
                 {
-                    if (lastModEnabledById.TryGetValue(row.Mod.Id, out bool prevEnabled) && prevEnabled != row.Mod.Enabled)
+                    if (lastModEnabledById.TryGetValue(row.Mod.Id, out bool prevEnabled) &&
+                        prevEnabled != row.Mod.Enabled &&
+                        !inFlightToggles.ContainsKey(row.Mod.Id) &&
+                        !recentlySingleToggledIds.Contains(row.Mod.Id) &&
+                        !string.Equals(deferredVisualSortHold?.AnchorModId, row.Mod.Id, StringComparison.OrdinalIgnoreCase))
+                    {
                         pendingModFlipPrevState[row.Mod.Id] = prevEnabled;
+                    }
                 }
+            }
+            if (snapshot.HasInventory && !snapshot.ModInventoryDirty)
+            {
+                ResolveCommittedInFlightToggles(snapshot);
+                recentlySingleToggledIds.Clear();
             }
         }
         if (snapshot.HasInventory)
@@ -1528,7 +1675,7 @@ internal sealed partial class NeonWorkbenchView : Grid
 
         UpdateChrome(snapshot);
         RenderLaunchGate(snapshot, animateChips: shouldCascadeRows);
-        UpdateFilterPillVisuals();
+        UpdateFilterPillVisuals(animatePill: false);
         RenderWorkbenchContent(preserveScroll: preserveViewport, explicitSavedOffset: savedDeskOffset, cascadeReveal: shouldCascadeRows);
         RenderInspector(preserveScroll: preserveViewport, explicitSavedOffset: savedInspectorOffset);
 
@@ -1600,6 +1747,328 @@ internal sealed partial class NeonWorkbenchView : Grid
     internal NeonInspectorResolutionReceipt? GetInspectorReceipt(string modId) =>
         inspectorReceipts.TryGetValue(modId, out var r) ? r : null;
 
+    internal bool IsVisualSortHoldActive => deferredVisualSortHold != null;
+
+    internal bool IsModToggleInFlight(string modId) =>
+        inFlightToggles.ContainsKey(modId);
+
+    internal bool IsInlineToggleSlowPending(string modId) =>
+        inFlightToggles.TryGetValue(modId, out var st) && !st.AwaitingSnapshotCommit && st.SlowHintShown;
+
+    internal void BeginInFlightToggle(
+        string modId,
+        string modName,
+        bool originalEnabled,
+        bool targetEnabled,
+        string applyingMessage)
+    {
+        StopInFlightTimers(modId);
+        recentlySingleToggledIds.Add(modId);
+
+        inlineToggleStatuses[modId] = new NeonInlineToggleStatus(
+            modId,
+            modName,
+            targetEnabled,
+            NeonInlineTogglePhase.Applying,
+            applyingMessage);
+
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(SlowToggleFeedbackDelayMs) };
+        var state = new InFlightToggleState
+        {
+            ModId = modId,
+            ModName = modName,
+            OriginalEnabled = originalEnabled,
+            TargetEnabled = targetEnabled,
+            SlowTimer = timer,
+            SlowHintShown = false
+        };
+        inFlightToggles[modId] = state;
+
+        // Pin visual list order for 450ms (scaled for recording) so sorting or page moves never hijack or detach the row mid-flip.
+        StartOrExtendVisualSortHold(modId);
+
+        if (visibleRowVisuals.TryGetValue(modId, out var vis))
+        {
+            if (vis.ToggleVisualOn != targetEnabled)
+            {
+                NeonMotion.PlayJellyToggleFlip(this, vis.ToggleTrack, vis.ToggleKnob, vis.ToggleVisualOn, targetEnabled, vis.ToggleIsLocked);
+                vis.ToggleVisualOn = targetEnabled;
+            }
+            vis.ToggleButton.Cursor = Cursors.Wait;
+            vis.ToggleButton.ToolTip = applyingMessage;
+            vis.SlowPendingBadge.Visibility = Visibility.Collapsed;
+            vis.SlowPendingLabel.Text = "";
+            NeonMotion.ClearAnimations(vis.SlowPendingBadge);
+        }
+
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (!inFlightToggles.TryGetValue(modId, out var cur) || !ReferenceEquals(cur, state) || cur.AwaitingSnapshotCommit)
+                return;
+            cur.SlowHintShown = true;
+            ApplySlowPendingBadge(modId, cur);
+            if (IsInspectorOpen)
+                RenderInspector(preserveScroll: true, explicitSavedOffset: inspectorScroll.VerticalOffset);
+        };
+        timer.Start();
+    }
+
+    internal void UpdateInFlightToggleStage(string modId, NeonInlineToggleStatus status)
+    {
+        inlineToggleStatuses[modId] = status;
+        if (inFlightToggles.TryGetValue(modId, out var state) && !state.AwaitingSnapshotCommit && state.SlowHintShown)
+        {
+            ApplySlowPendingBadge(modId, state);
+            if (IsInspectorOpen)
+                RenderInspector(preserveScroll: true, explicitSavedOffset: inspectorScroll.VerticalOffset);
+        }
+    }
+
+    internal void MarkInFlightToggleApplied(string modId, bool committedEnabled, bool clearInlineStatus = true)
+    {
+        if (clearInlineStatus)
+            inlineToggleStatuses.Remove(modId);
+        recentlySingleToggledIds.Add(modId);
+
+        if (inFlightToggles.TryGetValue(modId, out var state))
+        {
+            state.SlowTimer.Stop();
+            state.SlowHintShown = false;
+            state.TargetEnabled = committedEnabled;
+            state.AwaitingSnapshotCommit = true;
+            state.CommitFallbackTimer?.Stop();
+
+            var fallback = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2500) };
+            fallback.Tick += (_, _) =>
+            {
+                fallback.Stop();
+                if (inFlightToggles.TryGetValue(modId, out var cur) && ReferenceEquals(cur, state))
+                {
+                    CompleteInFlightToggle(modId, clearInlineStatus: false);
+                    NotifyVisualSortHoldSnapshotCommitted(modId);
+                }
+            };
+            state.CommitFallbackTimer = fallback;
+            fallback.Start();
+        }
+
+        if (visibleRowVisuals.TryGetValue(modId, out var vis))
+        {
+            vis.SlowPendingBadge.Visibility = Visibility.Collapsed;
+            vis.SlowPendingLabel.Text = "";
+            NeonMotion.ClearAnimations(vis.SlowPendingBadge);
+        }
+    }
+
+    void ResolveCommittedInFlightToggles(NeonWorkbenchSnapshot snapshot)
+    {
+        foreach (var (modId, state) in inFlightToggles.ToArray())
+        {
+            if (!state.AwaitingSnapshotCommit) continue;
+            var row = snapshot.AllRows.FirstOrDefault(r => r.Mod.Id.Equals(modId, StringComparison.OrdinalIgnoreCase));
+            if (row != null && row.Mod.Enabled != state.TargetEnabled) continue;
+
+            state.SlowTimer.Stop();
+            state.CommitFallbackTimer?.Stop();
+            inFlightToggles.Remove(modId);
+            if (visibleRowVisuals.TryGetValue(modId, out var vis))
+            {
+                vis.SlowPendingBadge.Visibility = Visibility.Collapsed;
+                vis.SlowPendingLabel.Text = "";
+                NeonMotion.ClearAnimations(vis.SlowPendingBadge);
+                vis.ToggleButton.Cursor = Cursors.Hand;
+            }
+            NotifyVisualSortHoldSnapshotCommitted(modId);
+        }
+    }
+
+    internal void CompleteInFlightToggle(string modId, bool clearInlineStatus = true)
+    {
+        StopInFlightTimers(modId);
+        inFlightToggles.Remove(modId);
+        if (clearInlineStatus)
+            inlineToggleStatuses.Remove(modId);
+
+        if (visibleRowVisuals.TryGetValue(modId, out var vis))
+        {
+            vis.SlowPendingBadge.Visibility = Visibility.Collapsed;
+            vis.SlowPendingLabel.Text = "";
+            NeonMotion.ClearAnimations(vis.SlowPendingBadge);
+            vis.ToggleButton.Cursor = Cursors.Hand;
+        }
+    }
+
+    internal void FailInFlightToggle(string modId, NeonInlineToggleStatus failedStatus, bool actualEnabled, bool shake = true)
+    {
+        StopInFlightTimers(modId);
+        inFlightToggles.Remove(modId);
+        recentlySingleToggledIds.Remove(modId);
+        if (deferredVisualSortHold != null &&
+            deferredVisualSortHold.AnchorModId.Equals(modId, StringComparison.OrdinalIgnoreCase))
+        {
+            ClearVisualSortHold();
+        }
+        inlineToggleStatuses[modId] = failedStatus;
+
+        if (visibleRowVisuals.TryGetValue(modId, out var vis))
+        {
+            vis.SlowPendingBadge.Visibility = Visibility.Collapsed;
+            vis.SlowPendingLabel.Text = "";
+            NeonMotion.ClearAnimations(vis.SlowPendingBadge);
+            vis.ToggleButton.Cursor = Cursors.Hand;
+
+            if (vis.ToggleVisualOn != actualEnabled)
+            {
+                NeonMotion.PlayJellyToggleFlip(this, vis.ToggleTrack, vis.ToggleKnob, vis.ToggleVisualOn, actualEnabled, vis.ToggleIsLocked);
+                vis.ToggleVisualOn = actualEnabled;
+            }
+            if (shake)
+                NeonMotion.PlayLockedShake(this, vis.ToggleTrack);
+
+            UpdateModRowInPlace(vis, vis.CurrentRow, vis.IsAltRow, forceSignalsUpdate: true);
+        }
+        else
+        {
+            RerenderWorkbenchAndInspectorPreservingViewport();
+            return;
+        }
+
+        if (IsInspectorOpen)
+            RenderInspector(preserveScroll: true, explicitSavedOffset: inspectorScroll.VerticalOffset);
+    }
+
+    void StartOrExtendVisualSortHold(string anchorModId)
+    {
+        if (currentSnapshot == null || !currentSnapshot.HasInventory || activeTab != "workbench" || workbenchMode != "list")
+            return;
+        if (!visibleRowVisuals.ContainsKey(anchorModId))
+            return;
+
+        string[]? pinnedIds = null;
+        if (deferredVisualSortHold is { } existing &&
+            existing.PinnedPage == neonModPage &&
+            existing.Filter == activeFilter &&
+            existing.Search == searchBox.Text &&
+            existing.SortBy == sortBy &&
+            string.Equals(existing.GameRoot, currentSnapshot.GameRoot, StringComparison.OrdinalIgnoreCase) &&
+            existing.PinnedPageIds.Any(id => id.Equals(anchorModId, StringComparison.OrdinalIgnoreCase)))
+        {
+            pinnedIds = existing.PinnedPageIds;
+            existing.ReleaseTimer.Stop();
+        }
+        else
+        {
+            ClearVisualSortHold();
+            pinnedIds = deskContentStack.Children
+                .OfType<Border>()
+                .Select(b => b.Tag as string)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Cast<string>()
+                .ToArray();
+            if (pinnedIds.Length == 0 || !pinnedIds.Any(id => id.Equals(anchorModId, StringComparison.OrdinalIgnoreCase)))
+                return;
+        }
+
+        var holdTimer = new DispatcherTimer { Interval = NeonMotion.ScaledMs(VisualSortHoldMs) };
+        var hold = new DeferredVisualSortHold
+        {
+            AnchorModId = anchorModId,
+            PinnedPage = neonModPage,
+            PinnedPageIds = pinnedIds,
+            Filter = activeFilter,
+            Search = searchBox.Text,
+            SortBy = sortBy,
+            GameRoot = currentSnapshot.GameRoot,
+            ReleaseTimer = holdTimer,
+            TimerElapsedWhileInFlight = false
+        };
+        holdTimer.Tick += (_, _) => OnVisualSortHoldTimerTick(hold);
+        deferredVisualSortHold = hold;
+        holdTimer.Start();
+    }
+
+    void OnVisualSortHoldTimerTick(DeferredVisualSortHold hold)
+    {
+        hold.ReleaseTimer.Stop();
+        if (!ReferenceEquals(deferredVisualSortHold, hold)) return;
+
+        // If a slow (>450ms) disk write is still running, keep row pinned until snapshot commits + short beat.
+        if (inFlightToggles.TryGetValue(hold.AnchorModId, out var flight) && !flight.AwaitingSnapshotCommit)
+        {
+            hold.TimerElapsedWhileInFlight = true;
+            return;
+        }
+
+        ReleaseVisualSortHoldAndSettle();
+    }
+
+    void NotifyVisualSortHoldSnapshotCommitted(string modId)
+    {
+        var hold = deferredVisualSortHold;
+        if (hold == null || !hold.AnchorModId.Equals(modId, StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!hold.TimerElapsedWhileInFlight)
+            return;
+
+        hold.TimerElapsedWhileInFlight = false;
+        hold.ReleaseTimer.Stop();
+        hold.ReleaseTimer.Interval = NeonMotion.ScaledMs(140);
+        hold.ReleaseTimer.Start();
+    }
+
+    void ReleaseVisualSortHoldAndSettle()
+    {
+        ClearVisualSortHold();
+        if (currentSnapshot != null && currentSnapshot.HasInventory && activeTab == "workbench" && workbenchMode == "list")
+            RenderWorkbenchContent(preserveScroll: true);
+    }
+
+    void ClearVisualSortHold()
+    {
+        if (deferredVisualSortHold != null)
+        {
+            deferredVisualSortHold.ReleaseTimer.Stop();
+            deferredVisualSortHold = null;
+        }
+    }
+
+    void ApplySlowPendingBadge(string modId, InFlightToggleState state)
+    {
+        if (!visibleRowVisuals.TryGetValue(modId, out var vis)) return;
+        var status = GetInlineToggleStatus(modId);
+        string text = status?.Phase == NeonInlineTogglePhase.AppliedScanPending
+            ? "核验中…"
+            : state.TargetEnabled ? "启用中…" : "停用中…";
+        vis.SlowPendingLabel.Text = text;
+        vis.SlowPendingBadge.ToolTip = status?.Message ?? text;
+        if (vis.SlowPendingBadge.Visibility != Visibility.Visible)
+        {
+            vis.SlowPendingBadge.Visibility = Visibility.Visible;
+            NeonMotion.StartSubtlePulse(this, vis.SlowPendingBadge);
+        }
+        vis.ToggleButton.ToolTip = status?.Message ?? text;
+    }
+
+    void StopInFlightTimers(string modId)
+    {
+        if (inFlightToggles.TryGetValue(modId, out var existing))
+        {
+            existing.SlowTimer.Stop();
+            existing.CommitFallbackTimer?.Stop();
+        }
+    }
+
+    void ClearAllInFlightToggles()
+    {
+        foreach (var state in inFlightToggles.Values)
+        {
+            state.SlowTimer.Stop();
+            state.CommitFallbackTimer?.Stop();
+        }
+        inFlightToggles.Clear();
+    }
+
     public void SetInlineToggleStatus(string modId, NeonInlineToggleStatus status, bool rerender = true)
     {
         inlineToggleStatuses[modId] = status;
@@ -1619,13 +2088,8 @@ internal sealed partial class NeonWorkbenchView : Grid
         if (!visibleRowVisuals.TryGetValue(modId, out var existing)) return false;
         var rowData = currentSnapshot.AllRows.FirstOrDefault(r => r.Mod.Id.Equals(modId, StringComparison.OrdinalIgnoreCase));
         if (rowData == null) return false;
-        int idx = deskContentStack.Children.IndexOf(existing.Outer);
-        if (idx < 0) return false;
-
-        var replacement = BuildModRowElement(rowData);
-        deskContentStack.Children.RemoveAt(idx);
-        deskContentStack.Children.Insert(idx, replacement);
-        RememberNeonPageRow(rowData, replacement);
+        UpdateModRowInPlace(existing, rowData, existing.IsAltRow, forceSignalsUpdate: true);
+        RememberNeonPageRow(rowData, existing.Outer, existing.IsAltRow);
         return true;
     }
 
@@ -1840,7 +2304,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             activeFilter = "all";
             if (searchBox.Text.Length > 0) searchBox.Text = "";
-            UpdateFilterPillVisuals();
+            UpdateFilterPillVisuals(animatePill: true);
         }
 
         highlightedModId = modId;
@@ -1864,7 +2328,8 @@ internal sealed partial class NeonWorkbenchView : Grid
                 inspectorPane,
                 inspectorScrim,
                 retargetFromClose: wasClosing,
-                () => myGen == inspectorAnimGeneration);
+                () => myGen == inspectorAnimGeneration,
+                overlayShadow: inspectorOverlayShadow);
         }
 
         Dispatcher.BeginInvoke(new Action(() =>
@@ -2179,18 +2644,10 @@ internal sealed partial class NeonWorkbenchView : Grid
             return;
         }
 
-        // Diagnostic Unfold State (Blocked or Advisory)
+        // Diagnostic Unfold State (Blocked or Advisory — stays crisp & shadow-free like other status bands)
         bool blocked = s.GateMode == NeonGateMode.Blocked;
         launchGateBorder.Background = NeonPalette.BgSurface;
         launchGateBorder.BorderBrush = blocked ? NeonPalette.CinnabarBorder : NeonPalette.AmberBorder;
-        launchGateShadow.Visibility = Visibility.Visible;
-        launchGateShadow.Effect = new DropShadowEffect
-        {
-            Color = (Color)ColorConverter.ConvertFromString(blocked ? "#B83525" : "#A15009"),
-            BlurRadius = 10,
-            ShadowDepth = 2,
-            Opacity = 0.06
-        };
 
         string headerTitle = blocked
             ? (s.HardBlockCount > 0 && s.Faults.Length > s.HardBlockCount
@@ -2537,7 +2994,9 @@ internal sealed partial class NeonWorkbenchView : Grid
         string hint = listMode ? "搜索 MOD 名称、ID、作者或依赖" : "搜索依赖双方的名称或 ID";
         searchPlaceholder.Text = hint + "…";
         AutomationProperties.SetName(searchBox, hint);
-        filterPillsPanel.Visibility = sortCombo.Visibility = listMode ? Visibility.Visible : Visibility.Collapsed;
+        filterPillsHost.Visibility = sortCombo.Visibility = listMode ? Visibility.Visible : Visibility.Collapsed;
+        if (listMode)
+            PositionFilterActivePill(animate: false);
     }
 
     void PositionModeSegThumb(bool animate)
@@ -2558,7 +3017,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         catch { }
     }
 
-    void UpdateFilterPillVisuals()
+    void UpdateFilterPillVisuals(bool animatePill = false)
     {
         var counts = currentSnapshot?.FilterCounts;
         foreach (var (id, (btn, label, countTb)) in filterPillControls)
@@ -2575,8 +3034,8 @@ internal sealed partial class NeonWorkbenchView : Grid
 
             if (isIssueHighlight && isActive)
             {
-                btn.Background = NeonPalette.Cinnabar;
-                btn.BorderBrush = NeonPalette.Cinnabar;
+                btn.Background = Brushes.Transparent;
+                btn.BorderBrush = Brushes.Transparent;
                 label.Foreground = Brushes.White;
                 countTb.Foreground = Brushes.White;
             }
@@ -2589,8 +3048,8 @@ internal sealed partial class NeonWorkbenchView : Grid
             }
             else if (isActive)
             {
-                btn.Background = NeonPalette.InkPrimary;
-                btn.BorderBrush = NeonPalette.InkPrimary;
+                btn.Background = Brushes.Transparent;
+                btn.BorderBrush = Brushes.Transparent;
                 label.Foreground = NeonPalette.BgSurface;
                 countTb.Foreground = NeonPalette.BgSurface;
             }
@@ -2603,6 +3062,44 @@ internal sealed partial class NeonWorkbenchView : Grid
             }
             AutomationProperties.SetName(btn, $"{label.Text} {n}");
         }
+        PositionFilterActivePill(animatePill);
+    }
+
+    void PositionFilterActivePill(bool animate)
+    {
+        if (workbenchMode != "list" || !filterPillControls.TryGetValue(activeFilter, out var entry))
+        {
+            filterActivePill.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var target = entry.Btn;
+        if (target.ActualWidth <= 1.0 || target.ActualHeight <= 1.0 || !IsLoaded)
+        {
+            Dispatcher.BeginInvoke(new Action(() => PositionFilterActivePill(animate: false)), DispatcherPriority.Loaded);
+            return;
+        }
+        try
+        {
+            var pt = target.TranslatePoint(new Point(0, 0), filterPillsHost);
+            bool wasHidden = filterActivePill.Visibility != Visibility.Visible;
+            bool sameTarget = string.Equals(lastPositionedFilterId, activeFilter, StringComparison.Ordinal);
+            bool isIssueHighlight = activeFilter == "issues" &&
+                                    lastFilterCounts.TryGetValue("issues", out int issuesN) &&
+                                    issuesN > 0;
+            var targetBrush = isIssueHighlight ? NeonPalette.Cinnabar : NeonPalette.InkPrimary;
+            filterActivePill.Visibility = Visibility.Visible;
+            NeonMotion.PlaceSlidingPill(
+                this,
+                filterActivePill,
+                pt.X,
+                pt.Y,
+                target.ActualWidth,
+                target.ActualHeight,
+                targetBrush,
+                animate && !wasHidden && !sameTarget);
+            lastPositionedFilterId = activeFilter;
+        }
+        catch { }
     }
 
     void OnSearchTextChanged()
@@ -2848,9 +3345,10 @@ internal sealed partial class NeonWorkbenchView : Grid
     bool IsModSelected(string modId) =>
         selectedModId != null && selectedModId.Equals(modId, StringComparison.OrdinalIgnoreCase);
 
-    static Brush ComputeRowBaseBg(bool isSelected, bool hasDanger) =>
+    static Brush ComputeRowBaseBg(bool isSelected, bool hasDanger, bool isAltRow = false) =>
         isSelected ? NeonPalette.BgSelected
         : hasDanger ? NeonPalette.RowDangerBg
+        : isAltRow ? NeonPalette.RowAltBg
         : NeonPalette.BgSurface;
 
     static Brush ComputeRowHoverBg(bool isSelected, bool hasDanger) =>
@@ -2870,34 +3368,127 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             bool sel = IsModSelected(id);
             var targetBg = info.Outer.IsMouseOver
-                ? ComputeRowHoverBg(sel, info.HasDanger)
-                : ComputeRowBaseBg(sel, info.HasDanger);
+                ? ComputeRowHoverBg(sel, info.CurrentRow.HasDanger)
+                : ComputeRowBaseBg(sel, info.CurrentRow.HasDanger, info.IsAltRow);
             NeonMotion.AnimateRowBackground(this, info.Outer, targetBg);
-            info.LeftBar.Background = ComputeRowAccentBrush(sel, info.HasDanger, info.HasWarn);
+            info.LeftBar.Background = ComputeRowAccentBrush(sel, info.CurrentRow.HasDanger, info.CurrentRow.HasWarn);
         }
     }
 
-    Border BuildModRowElement(NeonWorkbenchRow row)
+    static void PopulateRowSubText(StackPanel subRow, NeonWorkbenchRow row)
+    {
+        subRow.Children.Clear();
+        subRow.Children.Add(NeonWidgets.Text("v" + NeonVersionDiff.StripPrefix(row.Mod.Version), 11.5, NeonPalette.InkSecondary, mono: true));
+        AddSubSep(subRow);
+        subRow.Children.Add(NeonWidgets.Text(string.IsNullOrWhiteSpace(row.Mod.Author) ? "未知作者" : row.Mod.Author, 12, NeonPalette.InkMuted));
+        AddSubSep(subRow);
+        subRow.Children.Add(NeonWidgets.Text(row.SourceMuted, 12, NeonPalette.InkMuted));
+        if (!row.Mod.Enabled)
+        {
+            AddSubSep(subRow);
+            subRow.Children.Add(NeonWidgets.Text("已移入停用保留区", 12, NeonPalette.InkSecondary));
+        }
+    }
+
+    string FormatRowToggleTooltip(NeonWorkbenchRow row, bool isVisualLocked)
+    {
+        var flight = inFlightToggles.TryGetValue(row.Mod.Id, out var st) ? st : null;
+        if (flight != null && flight.SlowHintShown)
+            return GetInlineToggleStatus(row.Mod.Id)?.Message ?? (flight.TargetEnabled ? "正在启用…" : "正在停用…");
+        if (currentSnapshot?.GameRunning == true)
+            return "退出游戏后可启停";
+        if (row.IsLockedByDependents)
+            return $"{FormatDependentLockShortLabel(row)}，点击查看依赖列表";
+        if (isVisualLocked)
+            return row.ToggleBlockReason ?? "当前不可切换";
+        return row.ToggleBlockReason ?? (row.Mod.Enabled ? "停用并移入保留区（不删除文件）" : "核验指纹并恢复启用");
+    }
+
+    void ApplyRowSignalsContent(ContentControl host, NeonWorkbenchRow row)
+    {
+        var signals = BuildRowSignals(row);
+        if (signals.Children.Count > 0)
+        {
+            host.Content = signals;
+            host.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            host.Content = null;
+            host.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    void ApplyRowLockChipContent(ModRowVisual visual, NeonWorkbenchRow row)
+    {
+        if (row.IsLockedByDependents && row.ToggleBlockReason != null && !IsModToggleInFlight(row.Mod.Id))
+        {
+            string lockLabel = FormatDependentLockShortLabel(row);
+            var lockChip = BuildInlineLockPill(lockLabel, row.ToggleBlockReason, () => SelectModAndShowDependents(visual.CurrentRow.Mod.Id));
+            lockChip.Margin = new Thickness(0, 0, 7, 0);
+            visual.LockChipHost.Content = lockChip;
+            visual.LockChipHost.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            visual.LockChipHost.Content = null;
+            visual.LockChipHost.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    void HandleRowToggleClick(ModRowVisual visual)
+    {
+        var row = visual.CurrentRow;
+        if (IsModToggleInFlight(row.Mod.Id))
+            return;
+
+        bool gameRunning = currentSnapshot?.GameRunning == true;
+        if (gameRunning)
+        {
+            NeonMotion.PlayLockedShake(this, visual.ToggleTrack);
+            SetInlineToggleStatus(
+                row.Mod.Id,
+                new NeonInlineToggleStatus(
+                    row.Mod.Id,
+                    row.Mod.Name,
+                    !row.Mod.Enabled,
+                    NeonInlineTogglePhase.Failed,
+                    "退出游戏后可启停",
+                    "退出游戏后可启停（检测到 SlayTheSpire2.exe 正在运行）。"),
+                rerender: true);
+            ShowToast("退出游戏后可启停", NeonTone.Amber);
+            return;
+        }
+        if (row.IsLockedByDependents)
+        {
+            NeonMotion.PlayLockedShake(this, visual.ToggleTrack);
+            SelectModAndShowDependents(row.Mod.Id);
+            return;
+        }
+        RequestDirectToggleMod?.Invoke(row.Mod, selectedModId);
+    }
+
+    Border BuildModRowElement(NeonWorkbenchRow row, bool isAltRow = false)
     {
         neonRowBuildCount++;
+        DebugRowLifecycleEvent?.Invoke(row.Mod.Id, "build");
         bool isSelected = IsModSelected(row.Mod.Id);
         bool isHighlighted = highlightedModId != null && row.Mod.Id.Equals(highlightedModId, StringComparison.OrdinalIgnoreCase);
         bool isChecked = checkedModFolders.Contains(row.Mod.Folder);
 
-        Brush baseBg = ComputeRowBaseBg(isSelected, row.HasDanger);
+        Brush baseBg = ComputeRowBaseBg(isSelected, row.HasDanger, isAltRow);
         Brush accentBarBrush = ComputeRowAccentBrush(isSelected, row.HasDanger, row.HasWarn);
 
         var outer = new Border
         {
             Tag = row.Mod.Id,
             Background = baseBg,
-            BorderBrush = NeonPalette.BorderSubtle,
+            BorderBrush = NeonPalette.RowDivider,
             BorderThickness = new Thickness(0, 0, 0, 1),
             Cursor = Cursors.Hand,
             SnapsToDevicePixels = true,
             ContextMenu = new ContextMenu()
         };
-        outer.ContextMenuOpening += (_, _) => PopulateModRowContextMenu(outer.ContextMenu!, row);
         AutomationProperties.SetName(outer, $"{row.Mod.Name} ({row.Mod.Id}) v{row.Mod.Version}");
 
         var rowGrid = new Grid();
@@ -2928,52 +3519,18 @@ internal sealed partial class NeonWorkbenchView : Grid
         if (TryFindResource("NeonCheckBox") is Style cbStyle) check.Style = cbStyle;
         AutomationProperties.SetName(check, "勾选 " + row.Mod.Name);
         check.PreviewMouseLeftButtonDown += (_, e) => e.Handled = false;
-        check.Click += (_, e) =>
-        {
-            e.Handled = true;
-            bool targetChecked = check.IsChecked == true;
-            var visible = currentSnapshot != null
-                ? NeonWorkbenchBuilder.FilterAndSort(currentSnapshot.AllRows, activeFilter, searchBox.Text, sortBy)
-                : Array.Empty<NeonWorkbenchRow>();
-
-            bool handledRange = false;
-            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 && lastCheckedModId != null && visible.Length > 0)
-            {
-                int anchorIdx = Array.FindIndex(visible, r => r.Mod.Id.Equals(lastCheckedModId, StringComparison.OrdinalIgnoreCase));
-                int curIdx = Array.FindIndex(visible, r => r.Mod.Id.Equals(row.Mod.Id, StringComparison.OrdinalIgnoreCase));
-                if (anchorIdx >= 0 && curIdx >= 0)
-                {
-                    int start = Math.Min(anchorIdx, curIdx);
-                    int end = Math.Max(anchorIdx, curIdx);
-                    for (int i = start; i <= end; i++)
-                    {
-                        var targetRow = visible[i];
-                        if (targetChecked) checkedModFolders.Add(targetRow.Mod.Folder);
-                        else checkedModFolders.Remove(targetRow.Mod.Folder);
-                        if (visibleRowVisuals.TryGetValue(targetRow.Mod.Id, out var vis))
-                            vis.Check.IsChecked = targetChecked;
-                    }
-                    handledRange = true;
-                }
-            }
-            if (!handledRange)
-            {
-                if (targetChecked) checkedModFolders.Add(row.Mod.Folder);
-                else checkedModFolders.Remove(row.Mod.Folder);
-            }
-            lastCheckedModId = row.Mod.Id;
-            if (currentSnapshot != null)
-                UpdateBatchDock(visible);
-        };
         contentGrid.Children.Add(check);
 
         // 2. Category Emblem
         NeonTone emblemTone = row.HasDanger ? NeonTone.Cinnabar : row.HasWarn ? NeonTone.Amber : NeonTone.Neutral;
-        var emblem = NeonWidgets.CreateCategoryEmblem(row.Category, emblemTone);
-        emblem.Margin = new Thickness(0, 0, 11, 0);
-        emblem.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(emblem, 1);
-        contentGrid.Children.Add(emblem);
+        var emblemHost = new Border
+        {
+            Margin = new Thickness(0, 0, 11, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = NeonWidgets.CreateCategoryEmblem(row.Category, emblemTone)
+        };
+        Grid.SetColumn(emblemHost, 1);
+        contentGrid.Children.Add(emblemHost);
 
         // 3. Identity Column (Name + ID inline; Version · Author · Source · Disabled note)
         var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
@@ -2998,91 +3555,79 @@ internal sealed partial class NeonWorkbenchView : Grid
         identity.Children.Add(titleGrid);
 
         var subRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
-        subRow.Children.Add(NeonWidgets.Text("v" + NeonVersionDiff.StripPrefix(row.Mod.Version), 11.5, NeonPalette.InkSecondary, mono: true));
-        AddSubSep(subRow);
-        subRow.Children.Add(NeonWidgets.Text(string.IsNullOrWhiteSpace(row.Mod.Author) ? "未知作者" : row.Mod.Author, 12, NeonPalette.InkMuted));
-        AddSubSep(subRow);
-        subRow.Children.Add(NeonWidgets.Text(row.SourceMuted, 12, NeonPalette.InkMuted));
-        if (!row.Mod.Enabled)
-        {
-            AddSubSep(subRow);
-            subRow.Children.Add(NeonWidgets.Text("已移入停用保留区", 12, NeonPalette.InkSecondary));
-        }
+        PopulateRowSubText(subRow, row);
         identity.Children.Add(subRow);
 
         Grid.SetColumn(identity, 2);
         contentGrid.Children.Add(identity);
 
         // 4. Signal Cluster (STRICTLY earned signals only — Silence = Healthy!)
-        var signals = BuildRowSignals(row);
-        if (signals.Children.Count > 0)
+        var signalsHost = new ContentControl
         {
-            signals.Margin = new Thickness(0, 0, 10, 0);
-            signals.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(signals, 3);
-            contentGrid.Children.Add(signals);
-        }
+            Margin = new Thickness(0, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ApplyRowSignalsContent(signalsHost, row);
+        Grid.SetColumn(signalsHost, 3);
+        contentGrid.Children.Add(signalsHost);
 
-        // 5. Fixed Action Column (Inline Lock Reason Pill + Jelly ToggleSwitch + Details Ghost Button)
+        // 5. Fixed Action Column (Lock Chip / Deferred Slow Badge + Jelly ToggleSwitch + Details Ghost Button)
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center
         };
-        bool gameRunning = currentSnapshot?.GameRunning == true;
-        var inlineStatus = GetInlineToggleStatus(row.Mod.Id);
-        bool isInlinePending = inlineStatus?.Phase is NeonInlineTogglePhase.Applying or NeonInlineTogglePhase.AppliedScanPending;
 
-        if (row.IsLockedByDependents && row.ToggleBlockReason != null && !isInlinePending)
+        var lockChipHost = new ContentControl { VerticalAlignment = VerticalAlignment.Center };
+        actions.Children.Add(lockChipHost);
+
+        var slowPendingLabel = NeonWidgets.Text("", 10.5, NeonPalette.Amber, FontWeights.SemiBold);
+        var slowPendingBadge = new Border
         {
-            string lockLabel = FormatDependentLockShortLabel(row);
-            var lockChip = BuildInlineLockPill(lockLabel, row.ToggleBlockReason, () => SelectModAndShowDependents(row.Mod.Id));
-            lockChip.Margin = new Thickness(0, 0, 7, 0);
-            actions.Children.Add(lockChip);
-        }
+            Height = 20,
+            Margin = new Thickness(0, 0, 7, 0),
+            Padding = new Thickness(7, 0, 7, 0),
+            CornerRadius = new CornerRadius(10),
+            Background = NeonPalette.AmberBg,
+            BorderBrush = NeonPalette.AmberBorder,
+            BorderThickness = new Thickness(1),
+            Visibility = Visibility.Collapsed,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new Grid
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { slowPendingLabel }
+            }
+        };
+        actions.Children.Add(slowPendingBadge);
 
+        bool gameRunning = currentSnapshot?.GameRunning == true;
         bool isVisualLocked = row.IsLockedByDependents || gameRunning;
+        bool initialToggleOn = inFlightToggles.TryGetValue(row.Mod.Id, out var flightState)
+            ? flightState.TargetEnabled
+            : row.Mod.Enabled;
         bool? prevModOn = pendingModFlipPrevState.Remove(row.Mod.Id, out bool prevVal) ? prevVal : null;
-        var toggle = NeonWidgets.CreateToggleSwitch(
-            isOn: row.Mod.Enabled,
+
+        ModRowVisual? visualRef = null;
+        var toggleVisual = NeonWidgets.CreateToggleSwitchVisual(
+            isOn: initialToggleOn,
             isLocked: isVisualLocked,
+            getCurrentLocked: () => visualRef?.ToggleIsLocked ?? isVisualLocked,
+            getCurrentOn: () => visualRef?.ToggleVisualOn ?? initialToggleOn,
             onClick: () =>
             {
-                if (gameRunning)
-                {
-                    SetInlineToggleStatus(
-                        row.Mod.Id,
-                        new NeonInlineToggleStatus(
-                            row.Mod.Id,
-                            row.Mod.Name,
-                            !row.Mod.Enabled,
-                            NeonInlineTogglePhase.Failed,
-                            "退出游戏后可启停",
-                            "退出游戏后可启停（检测到 SlayTheSpire2.exe 正在运行）。"),
-                        rerender: true);
-                    ShowToast("退出游戏后可启停", NeonTone.Amber);
-                    return;
-                }
-                if (row.IsLockedByDependents)
-                {
-                    SelectModAndShowDependents(row.Mod.Id);
-                    return;
-                }
-                RequestDirectToggleMod?.Invoke(row.Mod, selectedModId);
+                if (visualRef != null)
+                    HandleRowToggleClick(visualRef);
             },
-            toolTip: isInlinePending
-                ? inlineStatus!.Message
-                : gameRunning
-                    ? "退出游戏后可启停"
-                    : row.IsLockedByDependents
-                        ? $"{FormatDependentLockShortLabel(row)}，点击查看依赖列表"
-                        : row.ToggleBlockReason ?? (row.Mod.Enabled ? "停用并移入保留区（不删除文件）" : "核验指纹并恢复启用"),
+            toolTip: FormatRowToggleTooltip(row, isVisualLocked),
             automationName: (row.Mod.Enabled ? "停用 " : "启用 ") + row.Mod.Name,
             previousIsOn: prevModOn,
             animHost: this,
-            isPending: isInlinePending);
-        toggle.Margin = new Thickness(0, 0, 8, 0);
-        actions.Children.Add(toggle);
+            isPending: false);
+        toggleVisual.Button.Margin = new Thickness(0, 0, 8, 0);
+        if (inFlightToggles.ContainsKey(row.Mod.Id))
+            toggleVisual.Button.Cursor = Cursors.Wait;
+        actions.Children.Add(toggleVisual.Button);
 
         var detailBtn = new Button
         {
@@ -3100,11 +3645,6 @@ internal sealed partial class NeonWorkbenchView : Grid
             Template = CreateRoundedButtonTemplate(6, NeonPalette.BgWell, Brushes.Transparent)
         };
         AutomationProperties.SetName(detailBtn, "查看详情 " + row.Mod.Name);
-        detailBtn.Click += (_, e) =>
-        {
-            e.Handled = true;
-            SelectMod(row.Mod.Id);
-        };
         actions.Children.Add(detailBtn);
 
         Grid.SetColumn(actions, 4);
@@ -3114,18 +3654,93 @@ internal sealed partial class NeonWorkbenchView : Grid
         rowGrid.Children.Add(contentGrid);
         outer.Child = rowGrid;
 
-        // Hover & Row Click (dynamic selection lookup so in-place selection swap never rebuilds rows!)
-        visibleRowVisuals[row.Mod.Id] = (outer, leftBar, row.HasDanger, row.HasWarn, check);
+        var visual = new ModRowVisual
+        {
+            CurrentRow = row,
+            Outer = outer,
+            LeftBar = leftBar,
+            ContentGrid = contentGrid,
+            EmblemHost = emblemHost,
+            NameText = nameTb,
+            IdText = idTb,
+            SubRow = subRow,
+            SignalsHost = signalsHost,
+            LockChipHost = lockChipHost,
+            SlowPendingBadge = slowPendingBadge,
+            SlowPendingLabel = slowPendingLabel,
+            ToggleButton = toggleVisual.Button,
+            ToggleTrack = toggleVisual.Track,
+            ToggleKnob = toggleVisual.Knob,
+            Check = check,
+            DetailButton = detailBtn,
+            ToggleVisualOn = initialToggleOn,
+            ToggleIsLocked = isVisualLocked,
+            IsAltRow = isAltRow
+        };
+        visualRef = visual;
+        visibleRowVisuals[row.Mod.Id] = visual;
+
+        ApplyRowLockChipContent(visual, row);
+        if (flightState != null && flightState.SlowHintShown)
+            ApplySlowPendingBadge(row.Mod.Id, flightState);
+
+        outer.ContextMenuOpening += (_, _) => PopulateModRowContextMenu(outer.ContextMenu!, visual.CurrentRow);
+        detailBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            SelectMod(visual.CurrentRow.Mod.Id);
+        };
+        check.Click += (_, e) =>
+        {
+            e.Handled = true;
+            var cur = visual.CurrentRow;
+            bool targetChecked = check.IsChecked == true;
+            var visible = currentSnapshot != null
+                ? NeonWorkbenchBuilder.FilterAndSort(currentSnapshot.AllRows, activeFilter, searchBox.Text, sortBy)
+                : Array.Empty<NeonWorkbenchRow>();
+
+            bool handledRange = false;
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 && lastCheckedModId != null && visible.Length > 0)
+            {
+                int anchorIdx = Array.FindIndex(visible, r => r.Mod.Id.Equals(lastCheckedModId, StringComparison.OrdinalIgnoreCase));
+                int curIdx = Array.FindIndex(visible, r => r.Mod.Id.Equals(cur.Mod.Id, StringComparison.OrdinalIgnoreCase));
+                if (anchorIdx >= 0 && curIdx >= 0)
+                {
+                    int start = Math.Min(anchorIdx, curIdx);
+                    int end = Math.Max(anchorIdx, curIdx);
+                    for (int i = start; i <= end; i++)
+                    {
+                        var targetRow = visible[i];
+                        if (targetChecked) checkedModFolders.Add(targetRow.Mod.Folder);
+                        else checkedModFolders.Remove(targetRow.Mod.Folder);
+                        if (visibleRowVisuals.TryGetValue(targetRow.Mod.Id, out var vis))
+                            vis.Check.IsChecked = targetChecked;
+                    }
+                    handledRange = true;
+                }
+            }
+            if (!handledRange)
+            {
+                if (targetChecked) checkedModFolders.Add(cur.Mod.Folder);
+                else checkedModFolders.Remove(cur.Mod.Folder);
+            }
+            lastCheckedModId = cur.Mod.Id;
+            if (currentSnapshot != null)
+                UpdateBatchDock(visible);
+        };
+
         outer.MouseEnter += (_, _) =>
         {
+            var cur = visual.CurrentRow;
             detailBtn.Foreground = NeonPalette.InkPrimary;
-            NeonMotion.AnimateRowBackground(this, outer, ComputeRowHoverBg(IsModSelected(row.Mod.Id), row.HasDanger));
+            NeonMotion.AnimateRowBackground(this, outer, ComputeRowHoverBg(IsModSelected(cur.Mod.Id), cur.HasDanger));
         };
         outer.MouseLeave += (_, _) =>
         {
+            var cur = visual.CurrentRow;
             detailBtn.Foreground = NeonPalette.InkSecondary;
             NeonMotion.NudgeHorizontal(this, contentGrid, 0.0, 140);
-            NeonMotion.AnimateRowBackground(this, outer, ComputeRowBaseBg(IsModSelected(row.Mod.Id), row.HasDanger));
+            NeonMotion.AnimateRowBackground(this, outer, ComputeRowBaseBg(IsModSelected(cur.Mod.Id), cur.HasDanger, visual.IsAltRow));
         };
         outer.MouseLeftButtonDown += (_, e) =>
         {
@@ -3137,14 +3752,14 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             NeonMotion.NudgeHorizontal(this, contentGrid, 0.0, 140);
             if (e.Handled) return;
+            var cur = visual.CurrentRow;
             NeonMotion.AnimateRowBackground(this, outer, outer.IsMouseOver
-                ? ComputeRowHoverBg(IsModSelected(row.Mod.Id), row.HasDanger)
-                : ComputeRowBaseBg(IsModSelected(row.Mod.Id), row.HasDanger), 140);
-            // Toggle selection when clicking the row body
-            if (IsModSelected(row.Mod.Id))
+                ? ComputeRowHoverBg(IsModSelected(cur.Mod.Id), cur.HasDanger)
+                : ComputeRowBaseBg(IsModSelected(cur.Mod.Id), cur.HasDanger, visual.IsAltRow), 140);
+            if (IsModSelected(cur.Mod.Id))
                 CloseInspector();
             else
-                SelectMod(row.Mod.Id);
+                SelectMod(cur.Mod.Id);
         };
 
         if (isHighlighted)
@@ -3154,12 +3769,117 @@ internal sealed partial class NeonWorkbenchView : Grid
                 this,
                 outer,
                 NeonPalette.RowFlashBg.Color,
-                () => outer.IsMouseOver
-                    ? ComputeRowHoverBg(IsModSelected(row.Mod.Id), row.HasDanger)
-                    : ComputeRowBaseBg(IsModSelected(row.Mod.Id), row.HasDanger));
+                () =>
+                {
+                    var cur = visual.CurrentRow;
+                    return outer.IsMouseOver
+                        ? ComputeRowHoverBg(IsModSelected(cur.Mod.Id), cur.HasDanger)
+                        : ComputeRowBaseBg(IsModSelected(cur.Mod.Id), cur.HasDanger, visual.IsAltRow);
+                });
         }
 
         return outer;
+    }
+
+    void UpdateModRowInPlace(ModRowVisual visual, NeonWorkbenchRow row, bool isAltRow, bool forceSignalsUpdate = false)
+    {
+        DebugRowLifecycleEvent?.Invoke(row.Mod.Id, "update");
+        var prevRow = visual.CurrentRow;
+        visual.CurrentRow = row;
+        visual.IsAltRow = isAltRow;
+        visibleRowVisuals[row.Mod.Id] = visual;
+
+        visual.Outer.Tag = row.Mod.Id;
+        AutomationProperties.SetName(visual.Outer, $"{row.Mod.Name} ({row.Mod.Id}) v{row.Mod.Version}");
+
+        bool isSelected = IsModSelected(row.Mod.Id);
+        bool isHighlighted = highlightedModId != null && row.Mod.Id.Equals(highlightedModId, StringComparison.OrdinalIgnoreCase);
+        visual.LeftBar.Background = ComputeRowAccentBrush(isSelected, row.HasDanger, row.HasWarn);
+
+        if (isHighlighted)
+        {
+            highlightedModId = null;
+            NeonMotion.FlashRowHighlight(
+                this,
+                visual.Outer,
+                NeonPalette.RowFlashBg.Color,
+                () =>
+                {
+                    var cur = visual.CurrentRow;
+                    return visual.Outer.IsMouseOver
+                        ? ComputeRowHoverBg(IsModSelected(cur.Mod.Id), cur.HasDanger)
+                        : ComputeRowBaseBg(IsModSelected(cur.Mod.Id), cur.HasDanger, visual.IsAltRow);
+                });
+        }
+        else
+        {
+            var targetBg = visual.Outer.IsMouseOver
+                ? ComputeRowHoverBg(isSelected, row.HasDanger)
+                : ComputeRowBaseBg(isSelected, row.HasDanger, isAltRow);
+            NeonMotion.AnimateRowBackground(this, visual.Outer, targetBg, 90);
+        }
+
+        visual.ContentGrid.Opacity = row.Mod.Enabled ? 1.0 : 0.72;
+        visual.Check.IsChecked = checkedModFolders.Contains(row.Mod.Folder);
+        AutomationProperties.SetName(visual.Check, "勾选 " + row.Mod.Name);
+
+        if (prevRow.HasDanger != row.HasDanger || prevRow.HasWarn != row.HasWarn || prevRow.Category != row.Category)
+        {
+            NeonTone emblemTone = row.HasDanger ? NeonTone.Cinnabar : row.HasWarn ? NeonTone.Amber : NeonTone.Neutral;
+            visual.EmblemHost.Child = NeonWidgets.CreateCategoryEmblem(row.Category, emblemTone);
+        }
+
+        visual.NameText.Text = row.Mod.Name;
+        visual.NameText.ToolTip = row.Mod.Name;
+        visual.NameText.Foreground = row.Mod.Enabled ? NeonPalette.InkPrimary : NeonPalette.InkSecondary;
+        visual.IdText.Text = row.Mod.Id;
+        PopulateRowSubText(visual.SubRow, row);
+
+        if (forceSignalsUpdate ||
+            prevRow.Mod.Enabled != row.Mod.Enabled ||
+            prevRow.HasDanger != row.HasDanger ||
+            prevRow.HasWarn != row.HasWarn ||
+            !string.Equals(prevRow.SourceMuted, row.SourceMuted, StringComparison.Ordinal))
+        {
+            ApplyRowSignalsContent(visual.SignalsHost, row);
+        }
+
+        ApplyRowLockChipContent(visual, row);
+
+        bool inFlight = inFlightToggles.TryGetValue(row.Mod.Id, out var flight);
+        if (inFlight && flight != null && !flight.AwaitingSnapshotCommit && flight.SlowHintShown)
+            ApplySlowPendingBadge(row.Mod.Id, flight);
+        else
+        {
+            visual.SlowPendingBadge.Visibility = Visibility.Collapsed;
+            visual.SlowPendingLabel.Text = "";
+            NeonMotion.ClearAnimations(visual.SlowPendingBadge);
+        }
+
+        bool gameRunning = currentSnapshot?.GameRunning == true;
+        bool isVisualLocked = row.IsLockedByDependents || gameRunning;
+        bool wasLocked = visual.ToggleIsLocked;
+        visual.ToggleIsLocked = isVisualLocked;
+
+        bool desiredVisualOn = inFlight && flight != null ? flight.TargetEnabled : row.Mod.Enabled;
+        bool consumedPrev = pendingModFlipPrevState.Remove(row.Mod.Id, out bool prevBatchVal);
+        if (visual.ToggleVisualOn != desiredVisualOn)
+        {
+            bool startFrom = consumedPrev ? prevBatchVal : visual.ToggleVisualOn;
+            NeonMotion.PlayJellyToggleFlip(this, visual.ToggleTrack, visual.ToggleKnob, startFrom, desiredVisualOn, isVisualLocked);
+            visual.ToggleVisualOn = desiredVisualOn;
+        }
+        else if (wasLocked != isVisualLocked && !NeonMotion.IsJellyFlipping(visual.ToggleKnob))
+        {
+            visual.ToggleTrack.Background = isVisualLocked
+                ? NeonPalette.SageLockedToggle
+                : visual.ToggleVisualOn ? NeonPalette.Sage : NeonPalette.BorderMedium;
+        }
+
+        visual.ToggleButton.Cursor = inFlight && flight is { AwaitingSnapshotCommit: false } ? Cursors.Wait : Cursors.Hand;
+        visual.ToggleButton.ToolTip = FormatRowToggleTooltip(row, isVisualLocked);
+        AutomationProperties.SetName(visual.ToggleButton, (row.Mod.Enabled ? "停用 " : "启用 ") + row.Mod.Name);
+        AutomationProperties.SetName(visual.DetailButton, "查看详情 " + row.Mod.Name);
     }
 
     StackPanel BuildRowSignals(NeonWorkbenchRow row)
@@ -3177,7 +3897,8 @@ internal sealed partial class NeonWorkbenchView : Grid
         }
 
         var inlineStatus = GetInlineToggleStatus(row.Mod.Id);
-        if (inlineStatus is { Phase: NeonInlineTogglePhase.Applying or NeonInlineTogglePhase.AppliedScanPending })
+        if (!IsModToggleInFlight(row.Mod.Id) &&
+            inlineStatus is { Phase: NeonInlineTogglePhase.Applying or NeonInlineTogglePhase.AppliedScanPending })
         {
             string pendingLabel = inlineStatus.Phase == NeonInlineTogglePhase.AppliedScanPending
                 ? "正在核验依赖…"
@@ -3829,7 +4550,8 @@ internal sealed partial class NeonWorkbenchView : Grid
             inspectorPane,
             inspectorScrim,
             retargetFromClose: wasClosing,
-            () => myGen == inspectorAnimGeneration);
+            () => myGen == inspectorAnimGeneration,
+            overlayShadow: inspectorOverlayShadow);
     }
 
     public void CloseInspector()
@@ -3863,7 +4585,8 @@ internal sealed partial class NeonWorkbenchView : Grid
                         deskScrollViewer.ScrollToVerticalOffset(Math.Min(currentDeskOffset, deskScrollViewer.ScrollableHeight));
                     }), DispatcherPriority.Loaded);
                 }
-            });
+            },
+            overlayShadow: inspectorOverlayShadow);
 
         if (!searchBox.IsKeyboardFocused && !IsModalOpen && !drawerOpenLogical)
             TryRestoreFocus(returnTarget);
@@ -3884,6 +4607,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         selectedModId = null;
         NeonMotion.ClearAnimations(inspectorPane);
         NeonMotion.ClearAnimations(inspectorScrim);
+        NeonMotion.ClearAnimations(inspectorOverlayShadow);
         inspectorPane.IsHitTestVisible = true;
         UpdateRowSelectionVisualsOnly();
         UpdateResponsiveInspectorLayout();
@@ -3909,7 +4633,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         activeFilter = "all";
         neonModPage = 1;
         if (searchBox.Text.Length > 0) searchBox.Text = "";
-        UpdateFilterPillVisuals();
+        UpdateFilterPillVisuals(animatePill: true);
         RenderWorkbenchContent(preserveScroll: false, animateSettle: true);
     }
 
@@ -4217,6 +4941,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             if (inspectorClosing) return;
             inspectorPane.Visibility = Visibility.Collapsed;
+            inspectorOverlayShadow.Visibility = Visibility.Collapsed;
             inspectorScrim.Visibility = Visibility.Collapsed;
             splitGapCol.Width = new GridLength(0);
             splitInspectorCol.Width = new GridLength(0);
@@ -4232,6 +4957,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             splitGapCol.Width = new GridLength(0);
             splitInspectorCol.Width = new GridLength(0);
             inspectorScrim.Visibility = Visibility.Visible;
+            inspectorOverlayShadow.Visibility = Visibility.Visible;
             if (inspectorPane.Parent == splitBodyGrid)
             {
                 splitBodyGrid.Children.Remove(inspectorPane);
@@ -4246,6 +4972,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         else
         {
             inspectorScrim.Visibility = Visibility.Collapsed;
+            inspectorOverlayShadow.Visibility = Visibility.Collapsed;
             if (inspectorPane.Parent == this)
             {
                 Children.Remove(inspectorPane);
@@ -4253,6 +4980,7 @@ internal sealed partial class NeonWorkbenchView : Grid
                 inspectorPane.VerticalAlignment = VerticalAlignment.Stretch;
                 inspectorPane.Margin = new Thickness(0);
                 inspectorPane.Effect = null;
+                inspectorPane.BorderBrush = NeonPalette.BorderSubtle;
                 Grid.SetColumn(inspectorPane, 2);
                 splitBodyGrid.Children.Add(inspectorPane);
             }
@@ -4327,6 +5055,24 @@ internal sealed partial class NeonWorkbenchView : Grid
     // SHARED CONTROL TEMPLATES
     // ========================================================================
 
+    static void AttachRoundedCornerClip(Border target, double radius)
+    {
+        void UpdateClip()
+        {
+            double w = target.ActualWidth;
+            double h = target.ActualHeight;
+            if (w <= 0 || h <= 0)
+            {
+                target.Clip = null;
+                return;
+            }
+            var geo = new RectangleGeometry(new Rect(0, 0, w, h), radius, radius);
+            geo.Freeze();
+            target.Clip = geo;
+        }
+        target.SizeChanged += (_, _) => UpdateClip();
+    }
+
     static readonly Dictionary<(double Radius, Brush HoverBg, Brush HoverBorder), ControlTemplate> CachedRoundedButtonTemplates = new();
     static readonly ControlTemplate CachedFilterPillTemplate = BuildFilterPillTemplate();
     static readonly ControlTemplate CachedSearchBoxTemplate = BuildSearchBoxTemplate();
@@ -4396,10 +5142,6 @@ internal sealed partial class NeonWorkbenchView : Grid
         var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
         hover.Setters.Add(new Setter(UIElement.OpacityProperty, 0.88, "Bd"));
         template.Triggers.Add(hover);
-
-        var pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
-        pressed.Setters.Add(new Setter(NeonMotion.TactileScaleProperty, 0.96, "Bd"));
-        template.Triggers.Add(pressed);
 
         template.Seal();
         return template;

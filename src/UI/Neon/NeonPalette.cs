@@ -20,6 +20,8 @@ public static class NeonPalette
     public static readonly SolidColorBrush BgWell = Freeze("#E8E3DA");
     public static readonly SolidColorBrush BgHover = Freeze("#F4F0E8");
     public static readonly SolidColorBrush BgSelected = Freeze("#EBF2EE");
+    public static readonly SolidColorBrush RowAltBg = Freeze("#F7F4EE");
+    public static readonly SolidColorBrush RowDivider = Freeze("#ECE7DD");
 
     // Hairlines & Borders
     public static readonly SolidColorBrush BorderSubtle = Freeze("#E3DDD2");

@@ -1505,6 +1505,8 @@ public partial class MainWindow
     {
         if (busy || transactionWriting || selectedInstallRoot == null || modInventory == null || neonWorkbenchView == null)
             return;
+        if (neonWorkbenchView.IsModToggleInFlight(snapshotMod.Id))
+            return;
 
         string root = selectedInstallRoot;
         if (!NeonCanWrite(root)) return;
@@ -1518,10 +1520,11 @@ public partial class MainWindow
         if (current == null || modInventoryDirty)
         {
             const string dirtyMsg = "MOD 清单已变化，请先刷新清单后再操作。";
-            neonWorkbenchView.SetInlineToggleStatus(
+            neonWorkbenchView.FailInFlightToggle(
                 snapshotMod.Id,
                 new NeonInlineToggleStatus(snapshotMod.Id, snapshotMod.Name, enable, NeonInlineTogglePhase.Failed, "清单已变化", dirtyMsg),
-                rerender: true);
+                actualEnabled: current?.Enabled ?? snapshotMod.Enabled,
+                shake: true);
             neonWorkbenchView.ShowToast(dirtyMsg, NeonTone.Amber);
             return;
         }
@@ -1529,10 +1532,11 @@ public partial class MainWindow
         if (string.Equals(neonGameRunningRoot, root, StringComparison.OrdinalIgnoreCase) && neonGameRunningCached)
         {
             const string runningMsg = "退出游戏后可启停（检测到 SlayTheSpire2.exe 正在运行）。";
-            neonWorkbenchView.SetInlineToggleStatus(
+            neonWorkbenchView.FailInFlightToggle(
                 current.Id,
                 new NeonInlineToggleStatus(current.Id, current.Name, enable, NeonInlineTogglePhase.Failed, "退出游戏后可启停", runningMsg),
-                rerender: true);
+                actualEnabled: current.Enabled,
+                shake: true);
             neonWorkbenchView.ShowToast("退出游戏后可启停 " + current.Id, NeonTone.Amber);
             return;
         }
@@ -1545,10 +1549,11 @@ public partial class MainWindow
                 neonWorkbenchView.SelectModAndShowDependents(current.Id);
                 return;
             }
-            neonWorkbenchView.SetInlineToggleStatus(
+            neonWorkbenchView.FailInFlightToggle(
                 current.Id,
                 new NeonInlineToggleStatus(current.Id, current.Name, enable, NeonInlineTogglePhase.Failed, $"当前无法{verb}", blockReason),
-                rerender: true);
+                actualEnabled: current.Enabled,
+                shake: true);
             neonWorkbenchView.ShowToast(blockReason, NeonTone.Cinnabar);
             return;
         }
@@ -1575,16 +1580,14 @@ public partial class MainWindow
         foreach (string depId in affectedDependentIds)
             neonWorkbenchView.ClearInspectorReceipt(depId, rerender: false);
 
-        // Moment 2: toggle stays honestly at pre-click side while showing crisp in-place pending state
-        neonWorkbenchView.SetInlineToggleStatus(
+        // Immediately start live Jelly Toggle flip toward target state without flashing "正在启用/停用…";
+        // if work finishes under 300ms, zero pending badge is ever shown.
+        neonWorkbenchView.BeginInFlightToggle(
             current.Id,
-            new NeonInlineToggleStatus(
-                current.Id,
-                current.Name,
-                enable,
-                NeonInlineTogglePhase.Applying,
-                enable ? "正在核验文件指纹并恢复启用…" : "正在核验并移入停用保留区…"),
-            rerender: true);
+            current.Name,
+            current.Enabled,
+            enable,
+            enable ? "正在核验文件指纹并恢复启用…" : "正在核验并移入停用保留区…");
 
         // Stage 1: Authoritative running check (off UI thread) -> Preview -> atomic Apply via ModToggleWorkflowService
         ModTogglePlan? plan = null;
@@ -1597,10 +1600,11 @@ public partial class MainWindow
                 busy = false;
                 transactionWriting = false;
                 const string runningMsg = "退出游戏后可启停（检测到 SlayTheSpire2.exe 正在运行）。";
-                neonWorkbenchView.SetInlineToggleStatus(
+                neonWorkbenchView.FailInFlightToggle(
                     current.Id,
                     new NeonInlineToggleStatus(current.Id, current.Name, enable, NeonInlineTogglePhase.Failed, "退出游戏后可启停", runningMsg),
-                    rerender: true);
+                    actualEnabled: current.Enabled,
+                    shake: true);
                 neonWorkbenchView.ShowToast("退出游戏后可启停 " + current.Id, NeonTone.Amber);
                 return;
             }
@@ -1617,10 +1621,11 @@ public partial class MainWindow
             busy = false;
             transactionWriting = false;
             string failTitle = enable ? "恢复启用未完成" : "停用未完成";
-            neonWorkbenchView.SetInlineToggleStatus(
+            neonWorkbenchView.FailInFlightToggle(
                 current.Id,
                 new NeonInlineToggleStatus(current.Id, current.Name, enable, NeonInlineTogglePhase.Failed, failTitle, ex.Message),
-                rerender: true);
+                actualEnabled: current.Enabled,
+                shake: true);
             neonWorkbenchView.ShowToast($"{failTitle}（{current.Id}）：{ex.Message}", NeonTone.Cinnabar);
             return;
         }
@@ -1639,15 +1644,14 @@ public partial class MainWindow
         // Withdraw verified health now; do not wait for the post-apply scan or projection.
         neonWorkbenchView.WithdrawObsoleteNeonHealth(root, true, true, lifecycleStatus, false);
 
-        neonWorkbenchView.SetInlineToggleStatus(
+        neonWorkbenchView.UpdateInFlightToggleStage(
             current.Id,
             new NeonInlineToggleStatus(
                 current.Id,
                 current.Name,
                 enable,
                 NeonInlineTogglePhase.AppliedScanPending,
-                enable ? "文件已移回，正在核验依赖状态…" : "已移入停用保留区，正在核验依赖状态…"),
-            rerender: true);
+                enable ? "文件已移回，正在核验依赖状态…" : "已移入停用保留区，正在核验依赖状态…"));
 
         // Stage 2: Post-apply rescan in its OWN try/catch so Scan failure NEVER masquerades as Apply failure!
         var postApplyStamp = NeonCaptureScanStamp(plan.Root);
@@ -1673,6 +1677,7 @@ public partial class MainWindow
             string detail = enable
                 ? $"{current.Id} 文件已移回 mods/，但后续清单扫描未完成（{scanEx.Message}）。请重新扫描刷新依赖与补丁状态。"
                 : $"{current.Id} 文件已移入停用保留区，但后续清单扫描未完成（{scanEx.Message}）。请重新扫描刷新依赖与补丁状态。";
+            neonWorkbenchView.CompleteInFlightToggle(current.Id, clearInlineStatus: false);
             neonWorkbenchView.SetInlineToggleStatus(
                 current.Id,
                 new NeonInlineToggleStatus(current.Id, current.Name, enable, NeonInlineTogglePhase.AppliedScanFailed, halfLead.TrimEnd('：'), detail),
@@ -1695,10 +1700,11 @@ public partial class MainWindow
         }
 
         // Both Apply and Scan succeeded!
-        // Guarded publication above is the only clean-state commit.
+        // Keep in-flight ownership alive until RefreshNeonWorkbenchAsync commits the updated snapshot,
+        // so intermediate withdrawals or rescan ticks never reset the knob or double-play the flip.
         modStatus = current.Name + (enable ? " 已恢复启用。" : " 已停用，文件已完整保留。");
         RecordNeonActivity("toggle", enable ? $"恢复启用了「{current.Name}」。" : $"停用并保留了「{current.Name}」。");
-        neonWorkbenchView.ClearInlineToggleStatus(current.Id, rerender: false);
+        neonWorkbenchView.MarkInFlightToggleApplied(current.Id, enable, clearInlineStatus: true);
         transactionWriting = false;
 
         // Keep the operation busy until the post-write view is committed, so another
@@ -1712,6 +1718,7 @@ public partial class MainWindow
             if (NeonRootMatches(root))
             {
                 const string message = "文件启停已完成，但后续界面刷新未完成，请手动刷新。";
+                neonWorkbenchView.CompleteInFlightToggle(current.Id, clearInlineStatus: false);
                 neonWorkbenchView.SetInlineToggleStatus(current.Id,
                     new NeonInlineToggleStatus(current.Id, current.Name, enable,
                         NeonInlineTogglePhase.AppliedScanFailed, message, message), rerender: true);

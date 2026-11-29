@@ -386,6 +386,7 @@ public partial class MainWindow
                 if (kx > jellyMaxX) jellyMaxX = kx;
                 return w;
             }, 430);
+            await Settle(140);
             var settledKnob = FindOrphanKnob();
             double finalKnobW = settledKnob?.Width ?? 0.0;
             if (!SystemParameters.HighContrast)
@@ -511,6 +512,84 @@ public partial class MainWindow
             view.ClearToasts();
 
             // ----------------------------------------------------------------
+            // TEST 13: MOD Row Live Jelly Toggle (no rebuild interruption!)
+            // ----------------------------------------------------------------
+            var rayToggleBtn = view.TryGetModRowToggleButton("Ray");
+            var rayKnob = view.TryGetModRowToggleKnob("Ray");
+            Check(rayToggleBtn != null && rayKnob != null, "可定位 Ray 列表行开关按钮与滑块实例");
+            double rowKnobPeakW = NeonMotion.JellyKnobRestWidth;
+            double rowKnobMinX = double.MaxValue, rowKnobMaxX = double.MinValue;
+            int rowFlipSamples = 0;
+            rayToggleBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rayToggleBtn));
+            await SampleOverAsync(() =>
+            {
+                var k = view.TryGetModRowToggleKnob("Ray");
+                if (k == null) return NeonMotion.JellyKnobRestWidth;
+                rowFlipSamples++;
+                double w = double.IsNaN(k.Width) ? NeonMotion.JellyKnobRestWidth : k.Width;
+                double kx = ReadTransformX(k);
+                if (w > rowKnobPeakW) rowKnobPeakW = w;
+                if (kx < rowKnobMinX) rowKnobMinX = kx;
+                if (kx > rowKnobMaxX) rowKnobMaxX = kx;
+                return w;
+            }, 390);
+            await Settle(140);
+            var settledRayKnob = view.TryGetModRowToggleKnob("Ray");
+            if (!SystemParameters.HighContrast)
+            {
+                Check(ReferenceEquals(settledRayKnob, rayKnob) &&
+                      rowKnobPeakW > 17.5 &&
+                      Math.Abs((settledRayKnob?.Width ?? 0.0) - NeonMotion.JellyKnobRestWidth) < 0.25 &&
+                      (view.TryGetModRowSlowBadge("Ray")?.Visibility ?? Visibility.Collapsed) != Visibility.Visible,
+                    $"单个 MOD 行开关快速停用时滑块实例不重建、完整播完果冻拉伸与回弹（采样 {rowFlipSamples} 帧，峰值宽 {rowKnobPeakW:F1}px）");
+            }
+            for (int i = 0; i < 40 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
+                await Task.Delay(20);
+            rayToggleBtn = view.TryGetModRowToggleButton("Ray");
+            rayToggleBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rayToggleBtn));
+            await Settle(390);
+            for (int i = 0; i < 40 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
+                await Task.Delay(20);
+            await Idle();
+
+            // ----------------------------------------------------------------
+            // TEST 14: Shared Sliding Filter Capsule (glide, rapid redirect, count-only zero replay)
+            // ----------------------------------------------------------------
+            Button FindFilterBtn(string prefix) => Descendants<Button>(view)
+                .First(b => (AutomationProperties.GetName(b) ?? "").StartsWith(prefix, StringComparison.Ordinal));
+
+            double pillStartX = ReadTransformX(view.FilterActivePillControl);
+            var charPillBtn = FindFilterBtn("角色与内容");
+            var libPillBtn = FindFilterBtn("前置库");
+
+            // 1) Click "角色与内容" then mid-flight redirect to "前置库"
+            charPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, charPillBtn));
+            await Task.Delay(65);
+            double midRedirectX = ReadTransformX(view.FilterActivePillControl);
+            libPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, libPillBtn));
+            Check(view.ActiveFilter == "lib", "连点分类筛选立即生效（ActiveFilter=lib），无需等动画结束");
+            await SampleOverAsync(() => ReadTransformX(view.FilterActivePillControl), 280);
+            double pillLibX = ReadTransformX(view.FilterActivePillControl);
+            double pillLibW = view.FilterActivePillControl.ActualWidth;
+            double libTargetW = libPillBtn.ActualWidth;
+            Check(midRedirectX > pillStartX + 5.0 &&
+                  pillLibX > midRedirectX + 5.0 &&
+                  Math.Abs(pillLibW - libTargetW) < 1.5,
+                $"共用胶囊从旧项半路平滑转向最新目标并自适应宽（{pillStartX:F1}px → 半路 {midRedirectX:F1}px → {pillLibX:F1}px，W={pillLibW:F1}px）");
+
+            // 2) Count-only refresh while on "lib": capsule stays put, does not jump/replay
+            await RefreshNeonWorkbenchAsync(preserveViewport: true);
+            var (minDuringRefreshX, maxDuringRefreshX) = await SampleOverAsync(() => ReadTransformX(view.FilterActivePillControl), 180);
+            Check(Math.Abs(minDuringRefreshX - pillLibX) < 1.0 && Math.Abs(maxDuringRefreshX - pillLibX) < 1.0,
+                $"仅计数/列表刷新时分类胶囊保持原地稳定不重播（X={minDuringRefreshX:F1}..{maxDuringRefreshX:F1}px）");
+
+            // Return cleanly to "全部"
+            allPillBtn = FindFilterBtn("全部");
+            allPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, allPillBtn));
+            await Settle(280);
+            view.ClearToasts();
+
+            // ----------------------------------------------------------------
             // TEST 7: System Animations Disabled (ClientAreaAnimationKey = false -> instant switch!)
             // ----------------------------------------------------------------
             view.Resources[animPrefKey] = false;
@@ -621,32 +700,90 @@ public partial class MainWindow
         NeonMotion.RecordingTimeScale = captureScale;
         try
         {
-            // 1. Calm Workbench landing (0.55s)
+            Button FindClipFilterBtn(string prefix)
+            {
+                var q = new Queue<DependencyObject>();
+                q.Enqueue(view);
+                while (q.Count > 0)
+                {
+                    var cur = q.Dequeue();
+                    if (cur is Button b && (AutomationProperties.GetName(b) ?? "").StartsWith(prefix, StringComparison.Ordinal))
+                        return b;
+                    int count = VisualTreeHelper.GetChildrenCount(cur);
+                    for (int i = 0; i < count; i++)
+                        q.Enqueue(VisualTreeHelper.GetChild(cur, i));
+                }
+                throw new InvalidOperationException("Filter pill not found: " + prefix);
+            }
+
+            // 1. Calm Workbench landing (0.45s)
+            await AppendHoldAsync(0.45);
+
+            // 2. Shared Filter Capsule glide + width morph + mid-flight rapid redirect
+            await CaptureTransitionAsync(() =>
+            {
+                var btn = FindClipFilterBtn("需处理");
+                btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, btn));
+            }, 260);
+            await AppendHoldAsync(0.40);
+
+            await CaptureTransitionAsync(() =>
+            {
+                var btn = FindClipFilterBtn("角色与内容");
+                btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, btn));
+            }, 85);
+            await CaptureTransitionAsync(() =>
+            {
+                var btn = FindClipFilterBtn("前置库");
+                btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, btn));
+            }, 260);
+            await AppendHoldAsync(0.45);
+
+            await CaptureTransitionAsync(() =>
+            {
+                var btn = FindClipFilterBtn("全部");
+                btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, btn));
+            }, 260);
+            await AppendHoldAsync(0.50);
+
+            // 3. Single MOD Row Fast Jelly Toggle OFF -> ON (leaf MOD Ray)
+            await CaptureTransitionAsync(() =>
+            {
+                var t = view.TryGetModRowToggleButton("Ray");
+                t?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, t));
+            }, 340);
+            for (int i = 0; i < 30 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
+                await Task.Delay(20);
             await AppendHoldAsync(0.55);
 
-            // 2. First Open: Ray (155ms slide+fade at real 1:1 timing, then hold 0.80s)
+            await CaptureTransitionAsync(() =>
+            {
+                var t = view.TryGetModRowToggleButton("Ray");
+                t?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, t));
+            }, 340);
+            for (int i = 0; i < 30 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
+                await Task.Delay(20);
+            await AppendHoldAsync(0.55);
+
+            // 4. First Open: Ray (155ms slide+fade at real 1:1 timing, then hold 0.65s)
             await CaptureTransitionAsync(() => view.SelectMod("Ray"), 190);
-            await AppendHoldAsync(0.80);
+            await AppendHoldAsync(0.65);
 
-            // 3. Switch A -> B: Phrolova (panel stays in place, swaps content directly, hold 0.80s)
+            // 5. Switch A -> B: Phrolova (panel stays in place, swaps content directly, hold 0.55s)
             view.SelectMod("Phrolova");
-            await AppendHoldAsync(0.80);
+            await AppendHoldAsync(0.55);
 
-            // 4. Switch B -> C: HextechRunes (second stationary switch, hold 0.80s)
-            view.SelectMod("HextechRunes");
-            await AppendHoldAsync(0.80);
-
-            // 5. Close Inspector (135ms slide+fade out at real 1:1 timing, then hold 0.65s)
+            // 6. Close Inspector (135ms slide+fade out at real 1:1 timing, then hold 0.55s)
             await CaptureTransitionAsync(() => view.CloseInspector(), 175);
-            await AppendHoldAsync(0.65);
+            await AppendHoldAsync(0.55);
 
-            // 6. Active Tab Switch -> Patches (150ms subtle fade-in, topbar stationary, hold 0.80s)
+            // 7. Active Tab Switch -> Patches (150ms subtle fade-in, topbar stationary, hold 0.65s)
             await CaptureTransitionAsync(() => view.SwitchTab("patches"), 185);
-            await AppendHoldAsync(0.80);
-
-            // 7. Active Tab Switch -> Workbench (150ms subtle fade-in back, hold 0.65s)
-            await CaptureTransitionAsync(() => view.SwitchTab("workbench"), 185);
             await AppendHoldAsync(0.65);
+
+            // 8. Active Tab Switch -> Workbench (150ms subtle fade-in back, hold 0.55s)
+            await CaptureTransitionAsync(() => view.SwitchTab("workbench"), 185);
+            await AppendHoldAsync(0.55);
         }
         finally
         {

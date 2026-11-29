@@ -713,12 +713,41 @@ public static class NeonWidgets
     }
 
     /// <summary>
+    /// Live handles for a rendered Jelly Toggle Switch so callers can trigger optimistic
+    /// or rollback squash-and-stretch animations on the live control without rebuilding the row.
+    /// </summary>
+    public sealed record NeonToggleSwitchVisual(Button Button, Border Track, Border Knob);
+
+    /// <summary>
     /// Silky Jelly Toggle Switch (FeelCurve jelly-toggle):
     /// press-down inward capsule elongation, locked micro-shake, pending hold, and damped-spring squash-stretch state flip.
     /// </summary>
     public static Button CreateToggleSwitch(
         bool isOn,
         bool isLocked,
+        Action onClick,
+        string? toolTip,
+        string automationName,
+        bool? previousIsOn = null,
+        FrameworkElement? animHost = null,
+        bool isPending = false) =>
+        CreateToggleSwitchVisual(
+            isOn,
+            isLocked,
+            () => isLocked,
+            () => isOn,
+            onClick,
+            toolTip,
+            automationName,
+            previousIsOn,
+            animHost,
+            isPending).Button;
+
+    public static NeonToggleSwitchVisual CreateToggleSwitchVisual(
+        bool isOn,
+        bool isLocked,
+        Func<bool> getCurrentLocked,
+        Func<bool> getCurrentOn,
         Action onClick,
         string? toolTip,
         string automationName,
@@ -783,28 +812,47 @@ public static class NeonWidgets
         bool jellyPressed = false;
         btn.PreviewMouseLeftButtonDown += (_, _) =>
         {
-            if (isLocked || isPending) return;
+            if (getCurrentLocked() || !btn.IsEnabled || NeonMotion.IsJellyFlipping(knob)) return;
             jellyPressed = true;
-            NeonMotion.ApplyJellyPress(animHost ?? btn, knob, isOn, isPressed: true, isLocked: false);
+            NeonMotion.ApplyJellyPress(animHost ?? btn, knob, getCurrentOn(), isPressed: true, isLocked: false);
         };
         void ReleasePress()
         {
             if (!jellyPressed) return;
             jellyPressed = false;
-            NeonMotion.ApplyJellyPress(animHost ?? btn, knob, isOn, isPressed: false, isLocked: isLocked);
+            if (NeonMotion.IsJellyFlipping(knob)) return;
+            NeonMotion.ApplyJellyPress(animHost ?? btn, knob, getCurrentOn(), isPressed: false, isLocked: getCurrentLocked());
         }
-        btn.PreviewMouseLeftButtonUp += (_, _) => ReleasePress();
-        btn.MouseLeave += (_, _) => ReleasePress();
-        btn.LostMouseCapture += (_, _) => ReleasePress();
+        void ScheduleDeferredRelease()
+        {
+            if (!jellyPressed) return;
+            btn.Dispatcher.BeginInvoke(new Action(ReleasePress), System.Windows.Threading.DispatcherPriority.Input);
+        }
+        btn.PreviewMouseLeftButtonUp += (_, _) => ScheduleDeferredRelease();
+        btn.MouseLeave += (_, _) =>
+        {
+            if (!btn.IsMouseCaptured)
+                ReleasePress();
+        };
+        btn.LostMouseCapture += (_, _) => ScheduleDeferredRelease();
 
         btn.Click += (_, e) =>
         {
             e.Handled = true;
-            if (isPending) return;
-            ReleasePress();
-            if (isLocked)
+            if (!btn.IsEnabled) return;
+            bool wasPressed = jellyPressed;
+            jellyPressed = false;
+            if (getCurrentLocked())
+            {
+                if (wasPressed)
+                    NeonMotion.ApplyJellyPress(animHost ?? btn, knob, getCurrentOn(), isPressed: false, isLocked: false);
                 NeonMotion.PlayLockedShake(animHost ?? btn, track);
+                onClick();
+                return;
+            }
             onClick();
+            if (wasPressed && !NeonMotion.IsJellyFlipping(knob))
+                NeonMotion.ApplyJellyPress(animHost ?? btn, knob, getCurrentOn(), isPressed: false, isLocked: false);
         };
 
         if (isPending && animHost != null)
@@ -824,7 +872,7 @@ public static class NeonWidgets
             else knob.Loaded += (_, _) => StartFlip();
         }
 
-        return btn;
+        return new NeonToggleSwitchVisual(btn, track, knob);
     }
 
     /// <summary>

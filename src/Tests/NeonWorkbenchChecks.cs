@@ -622,28 +622,70 @@ public partial class MainWindow
             await Idle();
         }
 
-        // STEP 2.2: Direct inline restore pilot — Moment 1 (click) -> Moment 2 (in-flight pending) -> Moment 3 (in-place Sage receipt after Toast gone!)
+        // STEP 2.2: Direct inline restore pilot — <300ms quiet Jelly Flip + duplicate guard -> >300ms lightweight slow badge -> in-place Sage receipt!
         int issuesBefore = view.CurrentSnapshot!.FilterCounts["issues"];
         int disabledBefore = view.CurrentSnapshot!.FilterCounts["disabled"];
-        neonTestRestoreStageDelayMs = 360;
+        neonTestRestoreStageDelayMs = 600;
         try
         {
+            var ritsuRowBefore = Descendants<Border>(view.DeskContentControl)
+                .First(b => string.Equals(b.Tag as string, "STS2-RitsuLib", StringComparison.OrdinalIgnoreCase));
+            double ritsuHeightBefore = ritsuRowBefore.ActualHeight;
+            var ritsuToggleBtnBefore = view.TryGetModRowToggleButton("STS2-RitsuLib");
+
             var restoreBtn = Descendants<Button>(view.InspectorBodyControl)
                 .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("恢复启用 STS2-RitsuLib"));
             Click(restoreBtn);
             await Task.Delay(70);
             await Idle();
 
+            string earlyInspector = AllText(view.InspectorBodyControl);
+            string earlyDesk = AllText(view.DeskContentControl);
+            var earlySlowBadge = view.TryGetModRowSlowBadge("STS2-RitsuLib");
+            var earlyRow = Descendants<Border>(view.DeskContentControl)
+                .First(b => string.Equals(b.Tag as string, "STS2-RitsuLib", StringComparison.OrdinalIgnoreCase));
+            Check(!view.IsModalOpen &&
+                  view.IsModToggleInFlight("STS2-RitsuLib") &&
+                  !view.IsInlineToggleSlowPending("STS2-RitsuLib") &&
+                  !earlyInspector.Contains("正在启用") &&
+                  !earlyDesk.Contains("正在启用") &&
+                  !earlyDesk.Contains("启用中") &&
+                  (earlySlowBadge == null || earlySlowBadge.Visibility != Visibility.Visible) &&
+                  Math.Abs(earlyRow.ActualHeight - ritsuHeightBefore) < 0.8 &&
+                  !view.CurrentSnapshot!.AllRows.Single(r => r.Mod.Id == "STS2-RitsuLib").Mod.Enabled,
+                "启停前 300ms 内保持静默，不闪出「正在启用／停用」且不改变行高，立即播完果冻动画");
+
+            // Duplicate click while in flight must be ignored cleanly
+            if (ritsuToggleBtnBefore != null)
+                Click(ritsuToggleBtnBefore);
+            Click(restoreBtn);
+            await Idle();
+            Check(view.IsModToggleInFlight("STS2-RitsuLib"),
+                "同一 MOD 处理中再次点击滑块或按钮会被防重入拦截");
+
+            // Wait past the 300ms slow-feedback threshold (70ms + 280ms = 350ms < 520ms stage delay)
+            await Task.Delay(280);
+            await Idle();
+
             string midInspector = AllText(view.InspectorBodyControl);
             string midDesk = AllText(view.DeskContentControl);
-            Check(!view.IsModalOpen &&
+            var slowBadge = view.TryGetModRowSlowBadge("STS2-RitsuLib");
+            var slowToggleBtn = view.TryGetModRowToggleButton("STS2-RitsuLib");
+            var slowRow = Descendants<Border>(view.DeskContentControl)
+                .First(b => string.Equals(b.Tag as string, "STS2-RitsuLib", StringComparison.OrdinalIgnoreCase));
+            bool slowBadgeNotOverToggle = slowBadge != null && slowToggleBtn != null &&
+                slowBadge.TranslatePoint(new Point(slowBadge.ActualWidth, 0), slowRow).X <=
+                slowToggleBtn.TranslatePoint(new Point(0, 0), slowRow).X + 1.0;
+            Check(view.IsInlineToggleSlowPending("STS2-RitsuLib") &&
                   view.GetInlineToggleStatus("STS2-RitsuLib")?.Phase == NeonInlineTogglePhase.Applying &&
                   midInspector.Contains("正在启用 STS2-RitsuLib") &&
-                  midDesk.Contains("正在启用…") &&
-                  !view.CurrentSnapshot!.AllRows.Single(r => r.Mod.Id == "STS2-RitsuLib").Mod.Enabled,
-                "处理期间原位显示「正在启用…」，且滑块保持停用位不提前偷跑");
+                  midDesk.Contains("启用中…") &&
+                  slowBadge?.Visibility == Visibility.Visible &&
+                  slowBadgeNotOverToggle &&
+                  Math.Abs(slowRow.ActualHeight - ritsuHeightBefore) < 0.8,
+                "超过 300ms 后原位显示轻量「启用中…」徽章，不遮挡滑块、不改变行高");
 
-            // Capture live mid-flight pending frame immediately without waiting 240ms
+            // Capture live slow-pending frame while in flight
             {
                 var rtb = new RenderTargetBitmap((int)Math.Round(view.ActualWidth), (int)Math.Round(view.ActualHeight), 96, 96, PixelFormats.Pbgra32);
                 rtb.Render(view);
@@ -1388,6 +1430,96 @@ public partial class MainWindow
         await Idle();
         Check(view.NeonCurrentModPage == 1,
             "从第 2 页切换筛选条件时列表页码自动重置回第 1 页");
+
+        var allPillReset = Descendants<Button>(view)
+            .First(b => (AutomationProperties.GetName(b) ?? "").StartsWith("全部", StringComparison.Ordinal));
+        Click(allPillReset);
+        await Task.Delay(250);
+        await Idle();
+
+        // --- 17. Workbench polish: rounded card, controlled shadows, fast <300ms toggle & narrow inspector non-occlusion ---
+        Check(view.WorkbenchMainCardControl.CornerRadius == new CornerRadius(10) &&
+              view.WorkbenchMainCardControl.Clip != null &&
+              view.WorkbenchMainShadowControl.Effect is System.Windows.Media.Effects.DropShadowEffect mainFx &&
+              mainFx.Opacity <= 0.14 &&
+              view.LaunchGateShadowControl.Effect == null &&
+              view.ModeSegThumbControl.Effect == null,
+            "工作台面板保持上下四角 10px 圆角裁剪与单层浅柔影，模式滑块与提示条不各自加投影");
+
+        // Fast (<300ms) single MOD row toggle OFF -> ON directly via row ToggleButton (leaf MOD Ray on page 1)
+        var fastToggleBtn = view.TryGetModRowToggleButton("Ray");
+        var fastRowBorder = Descendants<Border>(view.DeskContentControl)
+            .First(b => string.Equals(b.Tag as string, "Ray", StringComparison.OrdinalIgnoreCase));
+        double fastRowHeightBefore = fastRowBorder.ActualHeight;
+        Check(fastToggleBtn != null, "列表行可获取独立叶节点 Ray 启停滑块");
+        bool slowBadgeEverShown = false;
+        Click(fastToggleBtn!);
+        for (int i = 0; i < 60 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
+        {
+            if (view.TryGetModRowSlowBadge("Ray")?.Visibility == Visibility.Visible)
+                slowBadgeEverShown = true;
+            await Task.Delay(12);
+        }
+        await Idle();
+        Check(!slowBadgeEverShown &&
+              !ModManager.Scan(selectedInstallRoot!).Mods.Single(m => m.Id == "Ray").Enabled &&
+              Math.Abs(fastRowBorder.ActualHeight - fastRowHeightBefore) < 0.8 &&
+              ReferenceEquals(view.TryGetModRowToggleButton("Ray"), fastToggleBtn),
+            "300ms 内快速停用不显示处理中提示、不改变行高，且磁盘切换后滑块实例保留不中断果冻动画");
+
+        Click(fastToggleBtn!);
+        for (int i = 0; i < 60 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
+            await Task.Delay(12);
+        await Idle();
+        Check(ModManager.Scan(selectedInstallRoot!).Mods.Single(m => m.Id == "Ray").Enabled,
+            "快速恢复启用 Ray 后状态与磁盘一致");
+
+        // Narrow-window (1040x760) overlay inspector: floating shadow active & footer action buttons visible/unoccluded
+        double savedWinW = Width, savedWinH = Height;
+        try
+        {
+            Width = 1040;
+            Height = 760;
+            await Idle();
+            view.SelectMod("Ray");
+            await Task.Delay(220);
+            await Idle();
+
+            var inspectorFoot = view.InspectorFootControl;
+            var footButtons = Descendants<Button>(inspectorFoot).Where(b => b.IsVisible && b.ActualHeight >= 22 && b.ActualWidth >= 48).ToArray();
+            var toastBounds = view.ToastRackControl.TransformToAncestor(view).TransformBounds(
+                new Rect(0, 0, view.ToastRackControl.ActualWidth, view.ToastRackControl.ActualHeight));
+            var footBounds = inspectorFoot.TransformToAncestor(view).TransformBounds(
+                new Rect(0, 0, inspectorFoot.ActualWidth, inspectorFoot.ActualHeight));
+            var inspectorBounds = view.InspectorPaneControl.TransformToAncestor(view).TransformBounds(
+                new Rect(0, 0, view.InspectorPaneControl.ActualWidth, view.InspectorPaneControl.ActualHeight));
+            bool footInsideInspector = footBounds.Left >= inspectorBounds.Left - 1.0 &&
+                                       footBounds.Right <= inspectorBounds.Right + 1.0 &&
+                                       footBounds.Bottom <= inspectorBounds.Bottom + 1.0 &&
+                                       footBounds.Bottom <= view.ActualHeight + 1.0;
+            bool toastClearOfFoot = view.ToastRackControl.Children.Count == 0 || !toastBounds.IntersectsWith(footBounds);
+            Check(view.IsInspectorOpen &&
+                  view.InspectorOverlayShadowControl.Visibility == Visibility.Visible &&
+                  view.InspectorOverlayShadowControl.Effect is System.Windows.Media.Effects.DropShadowEffect &&
+                  footButtons.Length >= 1 &&
+                  footInsideInspector &&
+                  toastClearOfFoot,
+                "窄窗浮层详情保留真实浮动柔影，且底部操作按钮完整可见、不被窗口或 Toast 遮挡");
+            await ShotAtScaleAsync("27-wpf-narrow-inspector-100", 1.0, 1040, 760);
+
+            view.CloseInspector();
+            for (int i = 0; i < 40 && view.IsInspectorClosing; i++)
+                await Task.Delay(25);
+            await Idle();
+            Check(!view.IsInspectorOpen && !view.IsInspectorClosing && view.InspectorOverlayShadowControl.Visibility == Visibility.Collapsed,
+                "窄窗关闭详情后浮层柔影同步收起");
+        }
+        finally
+        {
+            Width = savedWinW;
+            Height = savedWinH;
+            await Idle();
+        }
 
         CloseModWatch();
     }

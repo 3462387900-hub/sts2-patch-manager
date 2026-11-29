@@ -163,8 +163,10 @@ internal sealed partial class NeonWorkbenchView
             footGrid.Children.Add(hint);
 
             var footStatus = GetInlineToggleStatus(mod.Id);
-            bool footPending = footStatus?.Phase is NeonInlineTogglePhase.Applying or NeonInlineTogglePhase.AppliedScanPending;
-            string footBtnLabel = footPending
+            bool footInFlight = IsModToggleInFlight(mod.Id);
+            bool footSlowPending = IsInlineToggleSlowPending(mod.Id) &&
+                footStatus?.Phase is NeonInlineTogglePhase.Applying or NeonInlineTogglePhase.AppliedScanPending;
+            string footBtnLabel = footSlowPending
                 ? (footStatus!.Phase == NeonInlineTogglePhase.AppliedScanPending
                     ? "正在核验依赖…"
                     : footStatus.TargetEnable ? "正在启用…" : "正在停用…")
@@ -174,10 +176,15 @@ internal sealed partial class NeonWorkbenchView
                 this,
                 footBtnLabel,
                 mod.Enabled ? "NeonSecondaryButton" : "NeonPrimaryButton",
-                () => RequestDirectToggleMod?.Invoke(mod, mod.Id),
+                () =>
+                {
+                    if (!IsModToggleInFlight(mod.Id))
+                        RequestDirectToggleMod?.Invoke(mod, mod.Id);
+                },
                 "sm");
-            toggleBtn.IsEnabled = !footPending;
-            if (footPending) NeonMotion.StartSubtlePulse(this, toggleBtn);
+            toggleBtn.IsEnabled = !footSlowPending;
+            if (footSlowPending) NeonMotion.StartSubtlePulse(this, toggleBtn);
+            else if (footInFlight) toggleBtn.Cursor = Cursors.Wait;
             AutomationProperties.SetName(toggleBtn, footBtnLabel + " " + mod.Name);
             Grid.SetColumn(toggleBtn, 1);
             footGrid.Children.Add(toggleBtn);
@@ -232,7 +239,9 @@ internal sealed partial class NeonWorkbenchView
             {
                 if (edge.DisabledVersionFits && preRow.ToggleBlockReason == null)
                 {
-                    bool pending = preStatus?.Phase is NeonInlineTogglePhase.Applying or NeonInlineTogglePhase.AppliedScanPending;
+                    bool pending = IsInlineToggleSlowPending(preRow.Mod.Id) &&
+                        preStatus?.Phase is NeonInlineTogglePhase.Applying or NeonInlineTogglePhase.AppliedScanPending;
+                    bool inFlight = IsModToggleInFlight(preRow.Mod.Id);
                     string ctaText = pending
                         ? (preStatus!.Phase == NeonInlineTogglePhase.AppliedScanPending
                             ? $"正在核验 {preRow.Mod.Id} 依赖…"
@@ -242,9 +251,14 @@ internal sealed partial class NeonWorkbenchView
                         this,
                         ctaText,
                         "NeonDangerButton",
-                        () => RequestDirectToggleMod?.Invoke(preRow.Mod, row.Mod.Id),
+                        () =>
+                        {
+                            if (!IsModToggleInFlight(preRow.Mod.Id))
+                                RequestDirectToggleMod?.Invoke(preRow.Mod, row.Mod.Id);
+                        },
                         "sm");
                     cta.IsEnabled = !pending;
+                    if (inFlight && !pending) cta.Cursor = Cursors.Wait;
                     cta.Margin = new Thickness(0, 8, 0, 0);
                     cta.HorizontalAlignment = HorizontalAlignment.Left;
                     AutomationProperties.SetName(cta, ctaText);
@@ -331,7 +345,9 @@ internal sealed partial class NeonWorkbenchView
 
             if (row.ToggleBlockReason == null)
             {
-                bool pending = selfStatus?.Phase is NeonInlineTogglePhase.Applying or NeonInlineTogglePhase.AppliedScanPending;
+                bool pending = IsInlineToggleSlowPending(row.Mod.Id) &&
+                    selfStatus?.Phase is NeonInlineTogglePhase.Applying or NeonInlineTogglePhase.AppliedScanPending;
+                bool inFlight = IsModToggleInFlight(row.Mod.Id);
                 string ctaText = pending
                     ? (selfStatus!.Phase == NeonInlineTogglePhase.AppliedScanPending ? "正在核验依赖…" : "正在启用…")
                     : "恢复启用本前置库";
@@ -339,9 +355,14 @@ internal sealed partial class NeonWorkbenchView
                     this,
                     ctaText,
                     "NeonDangerButton",
-                    () => RequestDirectToggleMod?.Invoke(row.Mod, row.Mod.Id),
+                    () =>
+                    {
+                        if (!IsModToggleInFlight(row.Mod.Id))
+                            RequestDirectToggleMod?.Invoke(row.Mod, row.Mod.Id);
+                    },
                     "sm");
                 cta.IsEnabled = !pending;
+                if (inFlight && !pending) cta.Cursor = Cursors.Wait;
                 cta.Margin = new Thickness(0, 8, 0, 0);
                 cta.HorizontalAlignment = HorizontalAlignment.Left;
                 AutomationProperties.SetName(cta, ctaText);
