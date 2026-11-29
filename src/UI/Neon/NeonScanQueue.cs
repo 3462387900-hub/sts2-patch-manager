@@ -17,6 +17,7 @@ public partial class MainWindow
     }
 
     bool neonRescanPending => pendingNeonRequest != null;
+    bool NeonRescanHeld => neonFixtureDataRoot != null && neonTestHoldRescan;
 
     bool SameNeonSession(NeonScanStamp stamp) => NeonRootMatches(stamp.Root) &&
         stamp.RootEpoch == Volatile.Read(ref neonRootEpoch);
@@ -31,7 +32,7 @@ public partial class MainWindow
 
     void QueueNeonWork(NeonScanWork work, ModFileWatchQuietEventArgs? quiet = null)
     {
-        if (selectedInstallRoot == null) return;
+        if (selectedInstallRoot == null || neonWindowClosing) return;
         var stamp = NeonCaptureScanStamp(selectedInstallRoot);
         // A read-only scan may acknowledge the inventory generation before the queue runs.
         // It did not perform the orphan observation requested by this native quiet event.
@@ -50,21 +51,27 @@ public partial class MainWindow
 
     Task RequestNeonWork(NeonScanWork work, ModFileWatchQuietEventArgs? quiet = null)
     {
-        if (selectedInstallRoot == null) return Task.CompletedTask;
+        if (selectedInstallRoot == null || neonWindowClosing) return Task.CompletedTask;
         work = WithDependencies(work);
         var required = work & ~NeonScanWork.UserFeedback;
         if (activeNeonRequest is { } active && SameNeonSession(active.Stamp) &&
             active.Stamp.Generation == modFileWatcher.ChangeVersion && quiet == null && (active.Work & required) == required)
             return Task.CompletedTask;
+        if (NeonRescanHeld && quiet == null && !busy && !transactionWriting && activeNeonRequest == null &&
+            (work.HasFlag(NeonScanWork.UserFeedback) || work.HasFlag(NeonScanWork.Directory)))
+        {
+            // Keep the fixture's parked quiet request separate from a user's explicit scan.
+            return DrainNeonWorkAsync(new(NeonCaptureScanStamp(selectedInstallRoot), work, null, false));
+        }
         QueueNeonWork(work, quiet);
-        return DrainNeonWorkAsync();
+        return NeonRescanHeld ? Task.CompletedTask : DrainNeonWorkAsync();
     }
 
     void NeonSchedulePendingRescan()
     {
         if (pendingNeonRequest == null || busy || transactionWriting || activeNeonRequest != null || neonDrainPosted ||
             !UiThemes.IsNeon || neonWindowClosing || Dispatcher.HasShutdownStarted ||
-            (neonFixtureDataRoot != null && neonTestHoldRescan)) return;
+            NeonRescanHeld) return;
         neonDrainPosted = true;
         _ = Dispatcher.BeginInvoke(new Action(() =>
         {
@@ -73,19 +80,49 @@ public partial class MainWindow
         }), DispatcherPriority.Background);
     }
 
-    async Task DrainNeonWorkAsync()
+    async Task<bool> NeonObserveCoveredQuietAsync(NeonScanStamp stamp, ModInventory inventory)
     {
-        if (busy || transactionWriting || activeNeonRequest != null || pendingNeonRequest is not { } request ||
-            !UiThemes.IsNeon || neonWindowClosing) return;
-        pendingNeonRequest = null;
+        if (inventory.Issues.Count != 0) return false;
+        string dataRoot = NeonDataRoot;
+        busy = true;
+        try
+        {
+            // Record the observed inventory without reopening recovery or reading the
+            // MOD tree twice. Only candidates reach the existing guarded reconcile workflow.
+            bool hasCandidates = await Task.Run(() => GameEnvironment.WithLock(stamp.Root, () =>
+                NeonScanStampCurrent(stamp) &&
+                OrphanPatchAutoStop.Observe(stamp.Root, dataRoot, inventory,
+                    OrphanPatchAutoStop.Enabled(dataRoot)).Length != 0));
+            return hasCandidates && NeonScanStampCurrent(stamp);
+        }
+        finally { busy = false; }
+    }
+
+    async Task DrainNeonWorkAsync(NeonScanRequest? manualRequest = null)
+    {
+        if (busy || transactionWriting || activeNeonRequest != null || !UiThemes.IsNeon || neonWindowClosing ||
+            (manualRequest == null && NeonRescanHeld)) return;
+        var request = manualRequest ?? pendingNeonRequest;
+        if (request == null) return;
+        if (manualRequest == null) pendingNeonRequest = null;
         if (!SameNeonSession(request.Stamp)) return;
         activeNeonRequest = request;
         try
         {
-            bool observed = request.Quiet is { } quiet && modFileWatcher.IsSession(quiet.Session) &&
-                quiet.Version == modFileWatcher.ChangeVersion && PrepareModWatchQuiet(quiet, request.ObservationPending);
-            if (observed) await RefreshModInventoryWorkflowAsync();
-            if (!SameNeonSession(request.Stamp)) return;
+            bool observed = false;
+            if (request.Quiet is { } quiet && modFileWatcher.IsSession(quiet.Session) &&
+                quiet.Version == modFileWatcher.ChangeVersion)
+            {
+                // A full scan already checked these files. A quiet notification can still
+                // owe an orphan observation (even when it arrived after publication).
+                var covered = !quiet.Overflow && quiet.Version <= modInventoryCleanVersion && !modInventoryDirty
+                    ? modInventory : null;
+                observed = PrepareModWatchQuiet(quiet, request.ObservationPending || covered != null);
+                if (observed && covered != null && !modInventoryDirty)
+                    observed = await NeonObserveCoveredQuietAsync(request.Stamp, covered);
+                if (observed && !neonWindowClosing) await RefreshModInventoryWorkflowAsync();
+            }
+            if (neonWindowClosing || !SameNeonSession(request.Stamp)) return;
             if (request.Work.HasFlag(NeonScanWork.Catalog))
                 await RunNeonFullScanAsync(request.Stamp, request.Work.HasFlag(NeonScanWork.Health),
                     request.Work.HasFlag(NeonScanWork.UserFeedback));
