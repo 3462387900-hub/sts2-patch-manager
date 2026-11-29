@@ -92,7 +92,7 @@ public partial class MainWindow
                     await task;
                     neonTestScanOverride = null;
                     busy = false;
-                    neonRescanPending = false;
+                    pendingNeonRequest = null;
                 }
             }
             await RejectDelayed("P1-02 delayed shared post-write scan rejects external file generation", async () =>
@@ -195,7 +195,7 @@ public partial class MainWindow
             neonTestHoldRescan = true;
             async Task SettleInventory()
             {
-                neonRescanPending = false;
+                pendingNeonRequest = null;
                 await Task.Delay(1250);
                 for (int i = 0; i < 200 && (busy || modInventoryRefreshRunning); i++) await Task.Delay(25);
                 if (!await NeonScanAndPublishAsync(root))
@@ -216,7 +216,14 @@ public partial class MainWindow
                 var task = operation();
                 try
                 {
-                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    try { await entered.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
+                    catch (TimeoutException ex)
+                    {
+                        throw new TimeoutException($"{name} stage=before-post-write-scan root={selectedInstallRoot} " +
+                            $"epoch={neonRootEpoch} watch={modFileWatcher.CurrentRoot} generation={modFileWatcher.ChangeVersion} " +
+                            $"busy={busy} writing={transactionWriting} scanning={neonScanning} dirty={modInventoryDirty} " +
+                            $"lifecycle={lifecycleStatus} mod={modStatus}", ex);
+                    }
                     int capturedClean = modInventoryCleanVersion;
                     await interfere();
                     release.TrySetResult(true);
@@ -230,7 +237,7 @@ public partial class MainWindow
                     release.TrySetResult(true);
                     await task;
                     neonTestScanOverride = null;
-                    neonRescanPending = false;
+                    pendingNeonRequest = null;
                 }
             }
             Task Overflow()
@@ -287,7 +294,7 @@ public partial class MainWindow
             neonTestStagingBackend = null;
             neonTestHoldRescan = false;
             neonTestScanOverride = null;
-            neonRescanPending = false;
+            pendingNeonRequest = null;
             CloseModWatch();
         }
     }

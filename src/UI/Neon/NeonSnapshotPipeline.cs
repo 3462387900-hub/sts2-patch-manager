@@ -63,7 +63,6 @@ public partial class MainWindow
             return Task.FromResult(false);
         }
         neonWorkbenchView.SetRecoveryWarning(NeonRecoveryWarning(selectedInstallRoot));
-        NeonSchedulePendingRescan();
         if (neonSnapshotPump == null || neonSnapshotPump.IsCompleted)
             neonSnapshotPump = DrainNeonSnapshotsAsync();
         return neonSnapshotPump;

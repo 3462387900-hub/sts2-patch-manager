@@ -676,7 +676,10 @@ public partial class MainWindow
  }
 
  void RefreshMods()=>_=RefreshModsAsync();
- async Task RefreshModsAsync()
+ Task RefreshModsAsync() => UiThemes.IsNeon && selectedInstallRoot != null
+  ? RequestNeonWork(NeonScanWork.Inventory) : RefreshModInventoryWorkflowAsync();
+
+ async Task RefreshModInventoryWorkflowAsync()
  {
   if(busy)
   {
@@ -687,6 +690,8 @@ public partial class MainWindow
   }
   if(selectedInstallRoot==null){LocateGame();return;}
   string root=selectedInstallRoot;
+  var session=NeonCaptureScanStamp(root);
+  bool StillSelected() => NeonRootMatches(root) && (!UiThemes.IsNeon || SameNeonSession(session));
   modSourceCheckWorkflow?.CancelAll();
   modInventoryRefreshRunning=true;
   activeModInventoryRefreshRoot=root;
@@ -697,7 +702,7 @@ public partial class MainWindow
    if(UiThemes.IsNeon||neonFixtureDataRoot!=null)
    {
     await NeonRecoverTransactionsAsync(root);
-    if(!NeonRootMatches(root)){NeonRejectStaleScan();return;}
+    if(!SameNeonSession(session)){NeonRejectStaleScan(session);return;}
    }
    else
    {
@@ -716,7 +721,7 @@ public partial class MainWindow
     root,
     initialStamp,
     ()=>new ModInventoryRefreshStamp(
-     selectedInstallRoot,UiThemes.IsNeon?modFileWatcher.ChangeVersion:Volatile.Read(ref modChangeVersion),modInventoryDirty),
+     UiThemes.IsNeon&&!SameNeonSession(session)?null:selectedInstallRoot,UiThemes.IsNeon?modFileWatcher.ChangeVersion:Volatile.Read(ref modChangeVersion),modInventoryDirty),
     (confirmation,token)=>Task.FromResult(
      confirmation.Root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase)&&
      confirmation.ChangeVersion==(UiThemes.IsNeon?modFileWatcher.ChangeVersion:Volatile.Read(ref modChangeVersion))&&
@@ -725,27 +730,27 @@ public partial class MainWindow
     ()=>modFileWatcher.DeferQuietPeriod(),
     checkpoint=>
     {
-     if(!root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
+     if(!StillSelected())return;
      // Cache invalidation is safe here; the inventory itself is not published
      // until the watcher version is atomically rechecked below.
      if(checkpoint.ClearDiscoveryCache){githubDiscovery?.ClearCache();modSourceCheckWorkflow?.InvalidateAll();}
     },
     progress=>
     {
-     if(!root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
+     if(!StillSelected())return;
      modStatus=progress.Status;
      transactionWriting=progress.TransactionWriting;
     });
 
-   if(result.Cancelled)return;
-   if(!root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
+   if(result.Cancelled||(UiThemes.IsNeon&&!SameNeonSession(session)))return;
+   if(!StillSelected())return;
 
    bool inventoryPublished=false;
    if(!result.Stale&&(!UiThemes.IsNeon||NeonScanStampCurrent(neonStamp)))
    {
     inventoryPublished=modFileWatcher.TryRunIfCurrent(root,initialStamp.ChangeVersion,()=>
     {
-     if(!root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
+     if(!StillSelected())return;
      if(result.ScanSucceeded&&result.Inventory!=null)modInventory=result.Inventory;
      modInventoryDirty=result.InventoryDirty;
      if(UiThemes.IsNeon&&result.ScanSucceeded&&result.Inventory!=null&&!result.InventoryDirty)
@@ -755,7 +760,7 @@ public partial class MainWindow
    }
    if(!inventoryPublished)
    {
-    if(UiThemes.IsNeon)NeonRejectStaleScan();
+    if(UiThemes.IsNeon)NeonRejectStaleScan(neonStamp);
     modInventoryDirty=true;
     modStatus=result.Status;
     modFileWatcher.DeferQuietPeriod();
@@ -778,7 +783,7 @@ public partial class MainWindow
   }
   catch(Exception error)
   {
-   if(root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))
+   if(StillSelected())
    {
     modInventoryDirty=true;
     modStatus="无法读取模组："+error.Message;

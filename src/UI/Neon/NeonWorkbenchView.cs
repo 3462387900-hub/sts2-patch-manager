@@ -1579,27 +1579,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             string.Equals(lastTrackedGameRoot, snapshot.GameRoot, StringComparison.OrdinalIgnoreCase);
         bool prevHadInventory = sameGameRoot && lastSnapshotHadInventory;
         bool prevWasScanning = sameGameRoot && lastSnapshotWasScanning;
-        if (!sameGameRoot)
-        {
-            ClearVisualSortHold();
-            ResetNeonListChildren();
-            neonModPage = 1;
-            checkedModFolders.Clear();
-            lastCheckedModId = null;
-            if (selectedModId != null)
-                FinishInspectorCollapseImmediate(preserveScroll: false);
-            lastTrackedGameRoot = snapshot.GameRoot;
-            lastModEnabledById.Clear();
-            pendingModFlipPrevState.Clear();
-            recentlySingleToggledIds.Clear();
-            inlineToggleStatuses.Clear();
-            ClearAllInFlightToggles();
-            inspectorReceipts.Clear();
-            animatedReceiptIds.Clear();
-            modFileStatsCache.Clear();
-            hasInitializedCounts = false;
-            lastFilterCounts.Clear();
-        }
+        if (!sameGameRoot) ResetDirectoryVisuals(snapshot.GameRoot);
         else
         {
             if (prevWasScanning && !snapshot.IsScanning && snapshot.HasInventory)
@@ -1719,6 +1699,28 @@ internal sealed partial class NeonWorkbenchView : Grid
                 FocusManager.SetFocusedElement(patchesScope, patchesSearchBox);
             patchesSearchBox.CaretIndex = Math.Min(patchesCaret, patchesSearchBox.Text.Length);
         }
+    }
+
+    internal void ResetDirectoryVisuals(string? root)
+    {
+        ClearVisualSortHold();
+        ResetNeonListChildren();
+        neonModPage = 1;
+        checkedModFolders.Clear();
+        lastCheckedModId = null;
+        if (selectedModId != null)
+            FinishInspectorCollapseImmediate(preserveScroll: false);
+        lastTrackedGameRoot = root;
+        lastModEnabledById.Clear();
+        pendingModFlipPrevState.Clear();
+        recentlySingleToggledIds.Clear();
+        inlineToggleStatuses.Clear();
+        ClearAllInFlightToggles();
+        inspectorReceipts.Clear();
+        animatedReceiptIds.Clear();
+        modFileStatsCache.Clear();
+        hasInitializedCounts = false;
+        lastFilterCounts.Clear();
     }
 
     public void UpdateRunningStateOnly(bool gameRunning)

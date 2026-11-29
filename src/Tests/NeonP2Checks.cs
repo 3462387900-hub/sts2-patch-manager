@@ -39,7 +39,7 @@ public partial class MainWindow
             async Task Settle()
             {
                 neonTestScanOverride = null;
-                neonRescanPending = false;
+                pendingNeonRequest = null;
                 await Task.Delay(1250);
                 for (int i = 0; i < 200 && (busy || modInventoryRefreshRunning); i++) await Task.Delay(25);
                 if (!await NeonScanAndPublishAsync(root))
@@ -216,7 +216,7 @@ public partial class MainWindow
             neonTestStagingBackend = null;
             neonTestHoldRescan = false;
             neonTestScanOverride = null;
-            neonRescanPending = false;
+            pendingNeonRequest = null;
             NeonCancelOwnedPreview();
             CloseModWatch();
         }

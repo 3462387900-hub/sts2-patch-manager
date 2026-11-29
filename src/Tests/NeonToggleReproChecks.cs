@@ -170,6 +170,8 @@ public partial class MainWindow
                     Source = btn
                 };
                 btn.RaiseEvent(up);
+                events.Add(new(sw.Elapsed.TotalMilliseconds, "button:click",
+                    $"enabled={btn.IsEnabled} {ToggleWaitState(modId)} dirty={modInventoryDirty} generation={modFileWatcher.ChangeVersion} clean={modInventoryCleanVersion} active={activeNeonRequest?.Work}"));
                 btn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, btn));
                 RecordSample();
 
@@ -439,8 +441,7 @@ public partial class MainWindow
             const string failModId = "Z99_Page2Tampered";
             var failMod = modInventory!.Mods.Single(m => m.Id == failModId);
             string tamperedDll = Path.Combine(failMod.Folder, failModId + ".dll");
-            File.WriteAllText(tamperedDll, "tampered-during-disable-repro");
-            await Task.Delay(250);
+            await AwaitFixtureWriteAndWatchAsync(root, () => File.WriteAllTextAsync(tamperedDll, "tampered-during-disable-repro"));
             await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
             view.ChangeNeonModPage(2);
             view.DeskScrollControl.ScrollToBottom();
@@ -528,13 +529,16 @@ public partial class MainWindow
         WriteExtraLeafMod("A00_Page2EnableSelected", "A00_第2页选中跨页测试", "1.0.0");
         WriteExtraLeafMod("Z99_Page2Tampered", "Z99_第2页篡改回滚测试", "1.0.0");
 
-        foreach (string disableId in new[] { "A00_Page2EnableCross", "A00_Page2EnableSelected", "Z99_Page2Tampered" })
+        await AwaitFixtureWriteAndWatchAsync(root, async () =>
         {
-            var plan = await ModToggleWorkflow.PreviewAsync(root, Path.Combine(root, "mods", disableId), enable: false);
-            var res = await ModToggleWorkflow.ConfirmAndApplyAsync(plan, (_, _) => Task.FromResult(true));
-            if (!res.Success)
-                throw new InvalidOperationException("禁用测试样本失败：" + disableId);
-        }
+            foreach (string disableId in new[] { "A00_Page2EnableCross", "A00_Page2EnableSelected", "Z99_Page2Tampered" })
+            {
+                var plan = await ModToggleWorkflow.PreviewAsync(root, Path.Combine(root, "mods", disableId), enable: false);
+                var res = await ModToggleWorkflow.ConfirmAndApplyAsync(plan, (_, _) => Task.FromResult(true));
+                if (!res.Success)
+                    throw new InvalidOperationException("禁用测试样本失败：" + disableId);
+            }
+        });
 
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
         if (neonWorkbenchView?.CurrentSnapshot == null || neonWorkbenchView.CurrentSnapshot.AllRows.Length != 54)

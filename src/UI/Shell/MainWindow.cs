@@ -16,7 +16,7 @@ public partial class MainWindow : Window
  readonly Grid shell=new(); readonly StackPanel navigation=new(); readonly ContentControl content=new();
  readonly TextBlock modeLabel=new(),folderLabel=new(),toast=new();
  readonly Dictionary<string,Button> navButtons=[];
- List<PatchState> states=Catalog.Demo(); ScanReport? report; bool demo=true,busy,installed;
+ List<PatchState> states=Catalog.Demo(); ScanReport? report; bool demo=true,installed;
  IReadOnlyList<OnlinePatch> scannedCatalog=Catalog.Bundled;
  string page="总览",filter="全部",query=""; string? lastDiagnosis;
  public MainWindow(bool onlineStartup=true,ManagerUpdates? updates=null)

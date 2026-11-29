@@ -69,6 +69,44 @@ public partial class MainWindow
         }
     }
 
+    // The fixture creates or tampers with files outside the UI. Let their native quiet
+    // callback finish before using this same directory to time an independent click.
+    async Task AwaitFixtureWriteAndWatchAsync(string root, Func<Task> write)
+    {
+        if (selectedInstallRoot != root || modFileWatcher.CurrentRoot != root ||
+            !File.Exists(Path.Combine(root, ".spirepatch-fixture")))
+            throw new InvalidOperationException("Expected selected, monitored game fixture.");
+        var session = NeonCaptureScanStamp(root);
+        int quietVersion = -1;
+        void Quiet(object? sender, ModFileWatchQuietEventArgs e)
+        {
+            if (e.Root == root && modFileWatcher.IsSession(e.Session))
+                Volatile.Write(ref quietVersion, e.Version);
+        }
+        modFileWatcher.QuietPeriodElapsed += Quiet;
+        try
+        {
+            await write();
+            var timer = Stopwatch.StartNew();
+            while (true)
+            {
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                int version = modFileWatcher.ChangeVersion;
+                if (version > session.Generation && Volatile.Read(ref quietVersion) == version &&
+                    SameNeonSession(session) && (!UiThemes.IsNeon || modInventoryCleanVersion == version) &&
+                    !modInventoryDirty &&
+                    !busy && !transactionWriting && !modInventoryRefreshRunning && !neonRescanPending && activeNeonRequest == null)
+                    return;
+                if (timer.Elapsed > TimeSpan.FromSeconds(20))
+                    throw new TimeoutException($"Fixture write root={root} generation={session.Generation}->{version} " +
+                        $"quiet={quietVersion} clean={modInventoryCleanVersion} dirty={modInventoryDirty} " +
+                        $"active={activeNeonRequest?.Work} pending={pendingNeonRequest?.Work} busy={busy}: {modStatus}");
+                await Task.Delay(15);
+            }
+        }
+        finally { modFileWatcher.QuietPeriodElapsed -= Quiet; }
+    }
+
     string ToggleWaitState(string id) => $"root={selectedInstallRoot} mod={id} writing={transactionWriting} " +
         $"busy={busy} refreshing={modInventoryRefreshRunning} inFlight={neonWorkbenchView?.IsModToggleInFlight(id)} " +
         $"sortHold={neonWorkbenchView?.IsVisualSortHoldActive} phase={neonWorkbenchView?.GetInlineToggleStatus(id)?.Phase}";

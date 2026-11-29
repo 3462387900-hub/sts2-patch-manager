@@ -1,0 +1,411 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace SpirePatch;
+
+public partial class MainWindow
+{
+    sealed class PausePublication : SynchronizationContext
+    {
+        public TaskCompletionSource<Action> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void Post(SendOrPostCallback callback, object? state) =>
+            Ready.SetResult(() => callback(state));
+    }
+
+    // Run the normal observation/settings logic but stop at the file-write boundary.
+    sealed class RecordingOrphanBackend(Action? afterRead = null, Action? beforeObservationReturns = null) : IModInventoryRefreshBackend
+    {
+        public int Scans, Observations, Reconciliations;
+        public bool? LastObservedSetting;
+        public ModInventory Scan(string root)
+        {
+            Interlocked.Increment(ref Scans);
+            var inventory = ModManager.Scan(root);
+            afterRead?.Invoke();
+            return inventory;
+        }
+        public string? TakeRecoveryNotice() => null;
+        public bool AutoStopEnabled(string dataRoot) => OrphanPatchAutoStop.Enabled(dataRoot);
+        public OrphanPatchCandidate[] Observe(string root, string dataRoot, ModInventory inventory, bool enabled)
+        {
+            var result = OrphanPatchAutoStop.Observe(root, dataRoot, inventory, enabled);
+            beforeObservationReturns?.Invoke();
+            LastObservedSetting = enabled;
+            Interlocked.Increment(ref Observations);
+            return result;
+        }
+        public OrphanPatchOutcome Reconcile(string root, string dataRoot)
+        {
+            Interlocked.Increment(ref Reconciliations);
+            return OrphanPatchOutcome.Empty(ModManager.Scan(root));
+        }
+    }
+
+    internal async Task CheckNeonScanQueueAsync(string output)
+    {
+        string parent = Directory.CreateTempSubdirectory("spire-root-session-").FullName;
+        output = Path.GetFullPath(output);
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        var results = new List<string>();
+        void Check(bool ok, string description)
+        {
+            results.Add((ok ? "PASS " : "FAIL ") + description);
+            File.WriteAllLines(output, results);
+            if (!ok) throw new InvalidOperationException(description);
+        }
+
+        static void AddMod(string root, string id)
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(root, "mods", id)).FullName;
+            File.WriteAllText(Path.Combine(folder, id + ".dll"), "fixture");
+            File.WriteAllText(Path.Combine(folder, id + ".json"),
+                JsonSerializer.Serialize(new { id, name = id, version = "1.0", has_dll = true }));
+        }
+
+        string CreateGame(string name)
+        {
+            string root = Directory.CreateDirectory(Path.Combine(parent, name)).FullName;
+            File.WriteAllText(Path.Combine(root, "SlayTheSpire2.exe"), "");
+            File.WriteAllText(Path.Combine(root, ".spirepatch-fixture"), "isolated");
+            Directory.CreateDirectory(Path.Combine(root, "data_sts2_windows_x86_64"));
+            File.WriteAllText(Path.Combine(root, "data_sts2_windows_x86_64", "sts2.dll"), "sts2-fixture-0.111.0");
+            AddMod(root, name);
+            return root;
+        }
+
+        async Task Until(Func<bool> condition, string name)
+        {
+            var timer = Stopwatch.StartNew();
+            while (!condition())
+            {
+                if (timer.Elapsed > TimeSpan.FromSeconds(20)) throw new TimeoutException($"{name} root={selectedInstallRoot} epoch={neonRootEpoch} watch={modFileWatcher.CurrentRoot} generation={modFileWatcher.ChangeVersion} busy={busy} writing={transactionWriting} scanning={neonScanning} dirty={modInventoryDirty} lifecycle={lifecycleStatus} mod={modStatus}");
+                await Task.Delay(20);
+            }
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+        }
+
+        static IEnumerable<Button> Buttons(DependencyObject node)
+        {
+            if (node is Button button) yield return button;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                foreach (var child in Buttons(VisualTreeHelper.GetChild(node, i))) yield return child;
+        }
+
+        void Click(string label)
+        {
+            UpdateLayout();
+            var btn = Buttons(this).Single(b => b.IsVisible && Equals(b.Content, label));
+            if (!btn.IsEnabled) throw new InvalidOperationException("Disabled fixture button " + label);
+            btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, btn));
+        }
+
+        bool Displayed(string root, string id) =>
+            neonWorkbenchView!.CurrentSnapshot is { } snap && snap.GameRoot == root && snap.AllRows.Any(row => row.Mod.Id == id);
+
+        void Pick(string root)
+        {
+            ShowNeonGameRootPickerModal([new(root, "session fixture")]);
+            Click("使用此目录");
+        }
+
+        bool Has(string id) => modInventory?.Mods.Any(m => m.Id == id) == true;
+        async Task Select(string root)
+        {
+            Pick(root);
+            string id = Path.GetFileName(root);
+            await Until(() => !busy && Has(id) && !modInventoryDirty, "select " + id);
+            await Until(() => Displayed(root, id), "picker projection " + id);
+            Check(Displayed(root, id), "picker displayed " + id);
+        }
+
+        try
+        {
+            string a = CreateGame("Alpha"), b = CreateGame("Bravo");
+            neonFixtureDataRoot = Directory.CreateDirectory(Path.Combine(parent, "manager")).FullName;
+            neonOverrideLifecycleEvidence = LifecycleEvidenceSource.Empty;
+            ChangeUiTheme(UiThemes.Neon);
+            async Task CheckWatcher(bool enabled)
+            {
+                string game = CreateGame(enabled ? "EnabledWatch" : "DisabledWatch");
+                AddMod(game, "HextechRunes");
+                AddMod(game, "LargeHealDisplayFix");
+                var backend = new RecordingOrphanBackend();
+                modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, backend, TimeSpan.Zero);
+                OrphanPatchAutoStop.SetEnabled(NeonDataRoot, enabled);
+                await Select(game);
+                Check(backend.Scans == 0 && backend.Observations == 0, "directory selection did not enter orphan workflow");
+                OrphanPatchAutoStop.Observe(game, NeonDataRoot, modInventory!, enabled);
+                string patch = Path.Combine(game, "mods", "LargeHealDisplayFix", "LargeHealDisplayFix.dll");
+                string before = Catalog.Hash(patch);
+                Directory.Move(Path.Combine(game, "mods", "HextechRunes"), Path.Combine(parent, "removed-" + enabled));
+                await Until(() => !busy && backend.Observations > 0 && !Has("HextechRunes") && !modInventoryDirty,
+                    "quiet watcher publishes after removal");
+                Check(backend.LastObservedSetting == enabled && backend.Reconciliations == (enabled ? 1 : 0) && Has("LargeHealDisplayFix") &&
+                    Catalog.Hash(patch) == before, $"native quiet watcher: enabled={enabled}, controlled reconciliations={backend.Reconciliations}");
+                int scans = backend.Scans, observed = backend.Observations, reconciled = backend.Reconciliations;
+                var previous = modInventory;
+                Click("刷新扫描");
+                await Until(() => !busy && !ReferenceEquals(previous, modInventory), "manual scan after removal");
+                await RefreshModsAsync();
+                Check(backend.Scans == scans && backend.Observations == observed && backend.Reconciliations == reconciled,
+                    $"manual scan bypassed orphan workflow, enabled={enabled}");
+            }
+
+            async Task PickDuringFullScan(bool returnToA)
+            {
+                await Select(a);
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var origin = NeonCaptureScanStamp(a);
+                var visits = new List<NeonScanStamp>();
+                bool obsoleteResultVisible = false;
+                neonTestBeforeFullScanPublish = stamp =>
+                {
+                    visits.Add(stamp);
+                    if (stamp.RootEpoch != origin.RootEpoch)
+                    {
+                        obsoleteResultVisible |= report != null || lifecycleReport != null || Has("Alpha");
+                        return Task.CompletedTask;
+                    }
+                    entered.TrySetResult();
+                    return release.Task;
+                };
+                try
+                {
+                    Click("刷新扫描");
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Check(busy && neonScanning && !transactionWriting, "A full scan paused after physical read and before publication");
+                    Pick(b);
+                    if (returnToA) Pick(a);
+                    string expected = returnToA ? a : b;
+                    long epoch = Volatile.Read(ref neonRootEpoch);
+                    Check(selectedInstallRoot == expected && epoch != origin.RootEpoch && report == null && lifecycleReport == null,
+                        "picker cleared old reports and selected the new session while A was busy");
+                    // Leave B completely alone in the primary A -> B acceptance case.
+                    // Only ABA adds a competing lower-strength request.
+                    if (returnToA) await RefreshNeonFullScanAndHealthAsync(includeLifecycle: false);
+                    release.SetResult();
+                    await Until(() => !busy && Has(Path.GetFileName(expected)) && !modInventoryDirty, "replacement inventory");
+                    Check(NeonRecoveryChecked(expected) && !NeonRecoveryBlocked(expected) && modInventory!.Issues.Count == 0,
+                        "replacement has no recovery or inventory gate blocking health");
+                    var snapshot = neonWorkbenchView!.CurrentSnapshot;
+                    Check(report is { InventoryComplete: true } && report.Directory == expected && report.Patches.Count > 0 &&
+                        HasValidLifecycleReport && lifecycleReport!.Root == expected && !lifecycleStale &&
+                        snapshot?.GameRoot == expected && snapshot.IsPatchScanValid && snapshot.IsLifecycleHealthValid,
+                        $"picker completed catalog+health for {Path.GetFileName(expected)}: inventory={modInventory?.Mods.Count}, catalog={report?.Directory}, health={lifecycleReport?.Root}, stale={lifecycleStale}");
+                    Check(!obsoleteResultVisible && visits.Count == 2 && visits[0] == origin &&
+                        visits[1].Root == expected && visits[1].RootEpoch == epoch,
+                        "only the newest selected session ran the replacement full scan; A did not publish");
+                }
+                finally { release.TrySetResult(); neonTestBeforeFullScanPublish = null; }
+            }
+
+            Check(OrphanPatchAutoStop.Enabled(NeonDataRoot), "isolated default auto-stop is enabled");
+            async Task CheckObservationGate(bool recovery)
+            {
+                string game = CreateGame(recovery ? "RecoveryGate" : "GenerationGate");
+                AddMod(game, "HextechRunes");
+                AddMod(game, "LargeHealDisplayFix");
+                await Select(game);
+                OrphanPatchAutoStop.SetEnabled(NeonDataRoot, true);
+                OrphanPatchAutoStop.Observe(game, NeonDataRoot, modInventory!, true);
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var backend = new RecordingOrphanBackend(beforeObservationReturns: () =>
+                {
+                    if (entered.TrySetResult())
+                        release.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                });
+                modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, backend, TimeSpan.Zero);
+                Directory.Move(Path.Combine(game, "mods", "HextechRunes"), Path.Combine(parent, "removed-gate-" + recovery));
+                try
+                {
+                    await Until(() => entered.Task.IsCompleted, "watch observed candidate before confirmation");
+                    if (recovery)
+                        NeonSetRecoveryFailure(game, NeonZipRecoveryKind, NeonZipLogDirectory, "injected unresolved recovery");
+                    else
+                    {
+                        int observedGeneration = modFileWatcher.ChangeVersion;
+                        AddMod(game, "NextGeneration");
+                        await Until(() => modFileWatcher.ChangeVersion > observedGeneration,
+                            "native generation advanced during candidate observation");
+                    }
+                }
+                finally { release.TrySetResult(); }
+                await Until(() => !busy && backend.Observations > 0, "guarded watch completed");
+                Check(backend.Reconciliations == 0 && Has("LargeHealDisplayFix"),
+                    recovery ? "unresolved recovery vetoed reconciliation" : "superseded watch generation did not reconcile");
+            }
+
+            await CheckWatcher(true);
+            await CheckWatcher(false);
+            await CheckObservationGate(true);
+            await CheckObservationGate(false);
+            modInventoryRefresh = null;
+            foreach (string root in new[] { a, b })
+            {
+                Check(ModManager.Scan(root).Issues.Count == 0 && Catalog.Scan(root).InventoryComplete,
+                    "full-scan fixture passes health inventory gates: " + Path.GetFileName(root));
+            }
+            await PickDuringFullScan(false);
+            await PickDuringFullScan(true);
+
+            // A read-only catalog can certify the same generation after the quiet request was accepted.
+            // Publishing that list must not consume the watcher's separate observation.
+            string overlap = CreateGame("ReadWhileQuiet");
+            AddMod(overlap, "HextechRunes");
+            AddMod(overlap, "LargeHealDisplayFix");
+            await Select(overlap);
+            OrphanPatchAutoStop.SetEnabled(NeonDataRoot, true);
+            OrphanPatchAutoStop.Observe(overlap, NeonDataRoot, modInventory!, true);
+            var concurrentObserver = new RecordingOrphanBackend();
+            modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, concurrentObserver, TimeSpan.Zero);
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowPublish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            neonTestBeforeFullScanPublish = _ => { ready.TrySetResult(); return allowPublish.Task; };
+            try
+            {
+                Directory.Move(Path.Combine(overlap, "mods", "HextechRunes"), Path.Combine(parent, "removed-overlap"));
+                await Until(() => modInventoryDirty && modFileWatcher.ChangeVersion > modInventoryCleanVersion, "native change before quiet");
+                Click("刷新扫描");
+                await Until(() => ready.Task.IsCompleted && pendingNeonRequest?.Quiet != null, "quiet accepted during read-only scan");
+                Check(neonScanning && concurrentObserver.Observations == 0, "catalog reader owns busy; native observation pending");
+            }
+            finally { allowPublish.TrySetResult(); neonTestBeforeFullScanPublish = null; }
+            await Until(() => !busy && activeNeonRequest == null && !neonRescanPending, "catalog and queued quiet released");
+            Check(concurrentObserver.Observations == 1 && concurrentObserver.Reconciliations == 1,
+                "publishing the same generation did not consume a queued native removal");
+
+            // An unrelated busy owner releases without calling a scan or rendering another snapshot.
+            string merged = CreateGame("MergedWatch");
+            AddMod(merged, "HextechRunes");
+            AddMod(merged, "LargeHealDisplayFix");
+            await Select(merged);
+            OrphanPatchAutoStop.SetEnabled(NeonDataRoot, true);
+            OrphanPatchAutoStop.Observe(merged, NeonDataRoot, modInventory!, true);
+            var combined = new RecordingOrphanBackend();
+            modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, combined, TimeSpan.Zero);
+            busy = true;
+            try
+            {
+                Directory.Move(Path.Combine(merged, "mods", "HextechRunes"), Path.Combine(parent, "removed-merged"));
+                await Until(() => pendingNeonRequest?.Quiet != null, "native watch queued behind unrelated busy owner");
+                Pick(merged);
+                Check(pendingNeonRequest is { } queued && queued.Work.HasFlag(NeonScanWork.Directory | NeonScanWork.Watch) &&
+                    combined.Scans == 0, "same session retains watcher reconciliation and full directory health");
+            }
+            finally { busy = false; }
+            Check(neonDrainPosted, "busy release posted the queued dispatcher callback synchronously");
+            await Until(() => !busy && !neonRescanPending && combined.Reconciliations == 1 &&
+                !Has("HextechRunes") && HasValidLifecycleReport && lifecycleReport!.Root == merged &&
+                neonWorkbenchView!.CurrentSnapshot?.IsLifecycleHealthValid == true, "merged observation then full health");
+
+            // Hold the UI continuation after A's physical read has released the IO lock.
+            // B can therefore finish using its actual picker before the old result tries to publish.
+            await Select(a);
+            var held = new PausePublication();
+            var oldContext = SynchronizationContext.Current;
+            var allowRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            neonTestScanOverride = root =>
+            {
+                allowRead.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                return ModManager.Scan(root);
+            };
+            Task<bool> late;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(held);
+                late = NeonScanAndPublishAsync(a);
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(oldContext); allowRead.TrySetResult(); }
+            var releasePublication = await held.Ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            neonTestScanOverride = null;
+            ModInventory? savedInventory;
+            PatchLifecycleReport? savedHealth;
+            try
+            {
+                await Select(b);
+                savedInventory = modInventory;
+                savedHealth = lifecycleReport;
+            }
+            finally { releasePublication(); }
+            Check(!await late && ReferenceEquals(savedInventory, modInventory) && ReferenceEquals(savedHealth, lifecycleReport) &&
+                HasValidLifecycleReport && !modInventoryDirty && !neonRescanPending && Displayed(b, "Bravo"),
+                "A publication resumed after B displayed cannot replace B inventory or health or schedule a scan");
+
+            // Hold a native watch refresh after its physical read and before Observe or Reconcile.
+            string watched = CreateGame("BusyWatch");
+            AddMod(watched, "HextechRunes");
+            AddMod(watched, "LargeHealDisplayFix");
+            OrphanPatchAutoStop.SetEnabled(NeonDataRoot, true);
+            await Select(watched);
+            OrphanPatchAutoStop.Observe(watched, NeonDataRoot, modInventory!, true);
+            var enteredRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var oldQuiet = new TaskCompletionSource<ModFileWatchQuietEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var oldChange = new TaskCompletionSource<ModFileChangeEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void SaveQuiet(object? sender, ModFileWatchQuietEventArgs e) { if (e.Root == watched) oldQuiet.TrySetResult(e); }
+            void SaveChange(object? sender, ModFileChangeEventArgs e) { if (e.Root == watched) oldChange.TrySetResult(e); }
+            modFileWatcher.QuietPeriodElapsed += SaveQuiet;
+            modFileWatcher.ChangeDetected += SaveChange;
+            var observer = new RecordingOrphanBackend(() =>
+            {
+                enteredRead.TrySetResult();
+                releaseRead.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+            });
+            modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, observer, TimeSpan.Zero);
+            try
+            {
+                Directory.Move(Path.Combine(watched, "mods", "HextechRunes"), Path.Combine(parent, "removed-busy"));
+                await Until(() => enteredRead.Task.IsCompleted && oldQuiet.Task.IsCompleted && oldChange.Task.IsCompleted,
+                    "native quiet read before observation");
+                Check(busy && modInventoryRefreshRunning, "old watcher workflow is physically reading");
+                // Seed only the outgoing view's transient animation, independently of the A/B scan tests.
+                var view = neonWorkbenchView!;
+                view.BeginInFlightToggle("BusyWatch", "BusyWatch", true, false, "fixture pending");
+                Check(view.IsModToggleInFlight("BusyWatch") && view.IsVisualSortHoldActive, "old view owns animation and sort hold");
+                Pick(b);
+                Check(!view.IsModToggleInFlight("BusyWatch") && !view.IsVisualSortHoldActive,
+                    "picker synchronously clears old animation and sort hold before replacement snapshot");
+            }
+            finally
+            {
+                modFileWatcher.QuietPeriodElapsed -= SaveQuiet;
+                modFileWatcher.ChangeDetected -= SaveChange;
+                releaseRead.TrySetResult();
+            }
+            await Until(() => !busy && Displayed(b, "Bravo") && HasValidLifecycleReport && lifecycleReport!.Root == b,
+                "watch cancelled then replacement catalog and health");
+            Check(observer.Observations == 0 && observer.Reconciliations == 0,
+                "displaced watcher did not observe or reconcile either directory");
+            await Select(watched);
+            var stableHealth = lifecycleReport;
+            var stableInventory = modInventory;
+            int reads = observer.Scans;
+            OnModWatchChangeDetected(modFileWatcher, await oldChange.Task);
+            OnModWatchQuiet(modFileWatcher, await oldQuiet.Task);
+            OnModWatchMonitoringFailed(modFileWatcher, new(watched, "obsolete failure") { Session = oldQuiet.Task.Result.Session });
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Check(!busy && !modInventoryDirty && !neonRescanPending && reads == observer.Scans &&
+                ReferenceEquals(stableInventory, modInventory) && ReferenceEquals(stableHealth, lifecycleReport),
+                "same path revisited rejects previous native session change, quiet and failure");
+        }
+        catch (Exception ex)
+        {
+            results.Add("ERROR " + ex);
+            File.WriteAllLines(output, results);
+            throw;
+        }
+        finally
+        {
+            CloseModWatch();
+            results.Add("INFO retained fixture " + parent);
+            File.WriteAllLines(output, results);
+        }
+    }
+}

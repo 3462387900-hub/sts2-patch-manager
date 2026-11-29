@@ -37,9 +37,11 @@ public partial class MainWindow
    environmentSession.DirectoryChanged+=(_,e)=>
    {
     selectedInstallRoot=e.CurrentRoot;
+    pendingNeonRequest=null;
+    neonWorkbenchView?.ResetDirectoryVisuals(null);
     neonRecoveryStates.Remove(e.CurrentRoot);
     watchedGameRoot=e.CurrentRoot;
-    if(modInventoryRefreshRunning)pendingModInventoryRefreshRoot=e.CurrentRoot;
+    if(!UiThemes.IsNeon&&modInventoryRefreshRunning)pendingModInventoryRefreshRoot=e.CurrentRoot;
     modInventoryDirty=UiThemes.IsNeon;modWatchOverflow=false;modWatchTreeChanged=false;modChangeVersion=0;
     modInventoryCleanVersion=0;
     report=null;states=[];ClearCoop();demo=false;ClearSelection();installPreview=null;lastInstallResult=null;

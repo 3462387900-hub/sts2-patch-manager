@@ -46,18 +46,14 @@ public partial class MainWindow
 
  void OnModWatchChangeDetected(object? sender,ModFileChangeEventArgs e)
  {
-  if(e.Root.Equals(modFileWatcher.CurrentRoot,StringComparison.OrdinalIgnoreCase))
+  modFileWatcher.TryRunIfCurrent(e.Root,e.Version,()=>
   {
-   int observed;
-   do
-   {
-    observed=Volatile.Read(ref modChangeVersion);
-    if(e.Version<=observed)break;
-   }while(Interlocked.CompareExchange(ref modChangeVersion,e.Version,observed)!=observed);
-  }
+   if(modFileWatcher.IsSession(e.Session))
+    Volatile.Write(ref modChangeVersion,e.Version);
+  });
   if(Dispatcher.HasShutdownStarted||Dispatcher.HasShutdownFinished)return;
   _=Dispatcher.BeginInvoke(new Action(()=>{
-   if(!e.Root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
+   if(!modFileWatcher.IsSession(e.Session)||!e.Root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
    if(!e.Overflow&&e.Version<=modInventoryCleanVersion)return;
    modWatchTreeChanged|=e.TreeChanged;
    modWatchOverflow|=e.Overflow;
@@ -86,7 +82,7 @@ public partial class MainWindow
  {
   if(Dispatcher.HasShutdownStarted||Dispatcher.HasShutdownFinished)return;
   _=Dispatcher.BeginInvoke(new Action(()=>{
-   if(!e.Root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
+   if(!modFileWatcher.IsSession(e.Session)||!e.Root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
    watchedGameRoot=null;modWatchOverflow=true;modInventoryDirty=true;
    modStatus="文件自动监测无法启动，请手动刷新："+e.Message;
    InvalidateLifecycle("文件监测未启用，请重新扫描健康状态。");
@@ -101,13 +97,23 @@ public partial class MainWindow
 
  void ProcessModWatchQuiet(ModFileWatchQuietEventArgs e)
  {
-  if(selectedInstallRoot==null||!e.Root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
+  if(!modFileWatcher.IsSession(e.Session)||selectedInstallRoot==null||!e.Root.Equals(selectedInstallRoot,StringComparison.OrdinalIgnoreCase))return;
+  if(UiThemes.IsNeon)
+  {
+   _=RequestNeonWork(NeonScanWork.Watch,e);
+   return;
+  }
   if(busy||transactionWriting)
   {
    modFileWatcher.DeferQuietPeriod();
    return;
   }
 
+  if(PrepareModWatchQuiet(e)) RefreshMods();
+ }
+
+ bool PrepareModWatchQuiet(ModFileWatchQuietEventArgs e, bool observationPending = false)
+ {
   bool staleToCurrentScan=!e.Overflow&&e.Version<=modInventoryCleanVersion;
   var reconfigured=modFileWatcher.CompleteQuietPeriod(e.Version);
   if(reconfigured.Error is not null)
@@ -125,7 +131,7 @@ public partial class MainWindow
     modInventoryDirty=true;modWatchOverflow=false;modWatchTreeChanged=false;
    }
   }
-  if(staleToCurrentScan&&reconfigured.Error is null)return;
+  if(staleToCurrentScan&&reconfigured.Error is null)return observationPending;
 
   if(modInventoryDirty&&HasValidLifecycleReport)
   {
@@ -135,9 +141,9 @@ public partial class MainWindow
   // Even when the user is viewing another tab, a known previous inventory
   // must be reconciled so manually removed target MODs can retire their fixes.
   if(modInventoryDirty&&(UiThemes.IsNeon||modInventory!=null||(page=="模组管理"||page=="本地补丁")&&currentVisit?.Key==page))
-   RefreshMods();
-  else if(modInventoryDirty)
-   toast.Text="检测到 MOD 文件变化。进入模组管理刷新列表，并重新检查补丁健康状态。";
+   return true;
+  if(modInventoryDirty) toast.Text="检测到 MOD 文件变化。进入模组管理刷新列表，并重新检查补丁健康状态。";
+  return false;
  }
 
  void CloseModWatch()

@@ -12,7 +12,12 @@ public partial class MainWindow
  PreparedPackage? preparedPackage;InstallResult? installPreview,lastInstallResult;
  string? selectedInstallRoot,localPackage;
  string installStatus="先选择自己的游戏目录，再检查将要修改的文件。";
- bool transactionWriting;
+ bool writingFiles;
+ bool transactionWriting
+ {
+  get => writingFiles;
+  set { writingFiles=value; if(!value) NeonSchedulePendingRescan(); }
+ }
  CancellationTokenSource? preparationCancellation;
  void ShowInstaller()
  {

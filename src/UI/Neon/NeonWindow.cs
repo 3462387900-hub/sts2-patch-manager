@@ -28,6 +28,7 @@ public partial class MainWindow
     bool? neonCachedOrphanAutoStop;
     NeonGitHubNetworkState? neonCachedGitHubNetwork;
     internal Func<string, ModInventory>? neonTestScanOverride;
+    internal Func<NeonScanStamp, Task>? neonTestBeforeFullScanPublish;
 
     // Snapshot listing, guarded scans and transaction recovery can all acquire
     // GameEnvironment's fail-fast named mutex. Serialize our own background IO
@@ -42,8 +43,6 @@ public partial class MainWindow
     // A watcher generation can restart at zero after a directory switch; the session
     // epoch prevents an old A -> B -> A scan from ever being accepted.
     long neonRootEpoch;
-    bool neonRescanPending;
-    bool neonRescanQueued;
     internal bool neonTestHoldRescan;
     internal readonly record struct NeonScanStamp(string Root, int Generation, long RootEpoch);
 
@@ -73,33 +72,26 @@ public partial class MainWindow
                 published = true;
             });
         }
-        if (!published) NeonRejectStaleScan();
+        if (!published) NeonRejectStaleScan(stamp);
         return published;
     }
 
-    void NeonRejectStaleScan()
+    void NeonRejectStaleScan(NeonScanStamp? rejected = null)
     {
+        if (rejected is { } old && !SameNeonSession(old))
+        {
+            // A displaced operation cannot invalidate an already published replacement.
+            if (modInventoryDirty && selectedInstallRoot != null && !neonRescanPending)
+                QueueNeonWork(NeonScanWork.Inventory);
+            return;
+        }
         modInventoryDirty = true;
         report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; modTogglePreview = null;
         if (selectedInstallRoot != null && string.Equals(modFileWatcher.CurrentRoot, selectedInstallRoot, StringComparison.OrdinalIgnoreCase))
-            neonRescanPending = true;
+            QueueNeonWork(activeNeonRequest is { } active && SameNeonSession(active.Stamp)
+                ? active.Work & ~NeonScanWork.Watch | NeonScanWork.Inventory : NeonScanWork.Inventory);
         modFileWatcher.DeferQuietPeriod();
         InvalidateLifecycle("扫描期间目录或文件监测世代已变化，旧结果已丢弃，请重新核验。");
-    }
-
-    void NeonSchedulePendingRescan()
-    {
-        if (neonFixtureDataRoot != null && neonTestHoldRescan) return;
-        if (!neonRescanPending || neonRescanQueued || busy || transactionWriting ||
-            !UiThemes.IsNeon || selectedInstallRoot == null || Dispatcher.HasShutdownStarted) return;
-        neonRescanQueued = true;
-        _ = Dispatcher.BeginInvoke(new Action(() =>
-        {
-            neonRescanQueued = false;
-            if (!neonRescanPending || busy || transactionWriting || !UiThemes.IsNeon) return;
-            neonRescanPending = false;
-            if (selectedInstallRoot != null) RefreshMods();
-        }), System.Windows.Threading.DispatcherPriority.Background);
     }
 
     async Task<bool> NeonScanAndPublishAsync(string root, Action<NeonScanStamp, string>? diagnostic = null)
@@ -116,6 +108,11 @@ public partial class MainWindow
         }
         catch (Exception error)
         {
+            if (!SameNeonSession(stamp))
+            {
+                diagnostic?.Invoke(stamp, "discarded previous session scan error: " + error);
+                return false;
+            }
             modInventoryDirty = true;
             InvalidateLifecycle("文件操作已结束，但清单扫描未完成：" + error.Message);
             neonWorkbenchView?.ShowToast("文件操作已结束，清单仍待重新扫描：" + error.Message, NeonTone.Amber);
@@ -202,6 +199,7 @@ public partial class MainWindow
 
     async Task NeonRecoverTransactionsAsync(string root)
     {
+        var owner = NeonCaptureScanStamp(root);
         bool wasWriting = transactionWriting;
         transactionWriting = true;
         try
@@ -213,23 +211,23 @@ public partial class MainWindow
             var session = NeonLocalZipSession();
             var recovery = await Task.Run(() => WithNeonRecoveryIo(() =>
                 session.RecoverPendingTransactions(root, () => modFileWatcher.DeferQuietPeriod())));
-            if (NeonRootMatches(root))
+            if (SameNeonSession(owner))
             {
                 var plan = HandleLocalZipRecoveryReport(root, recovery, session.TransactionLogDirectory);
                 ApplyLocalZipInvalidationPlan(root, plan);
                 if (recovery.CompletedCount > 0) InvalidateNeonRecoveryCache();
             }
-            return recovery.HasPendingRecovery || (NeonRootMatches(root) && localZipRecoveryBlocked)
+            return recovery.HasPendingRecovery || (SameNeonSession(owner) && localZipRecoveryBlocked)
                 ? LocalZipUiResultPresenter.FormatRecoveryReport(recovery, session.TransactionLogDirectory)
                     ?? "发现待人工核对的本地 ZIP 安装事务。"
                 : null;
         });
-        NeonRecordRecoveryStatus(root, zipStatus);
+        if (SameNeonSession(owner)) NeonRecordRecoveryStatus(root, zipStatus);
         var updateStatus = await NeonRunRecoveryStepAsync(NeonUpdateRecoveryKind, NeonUpdateLogDirectory, async () =>
         {
             var recovery = await Task.Run(() => WithNeonRecoveryIo(() =>
                 NeonModUpdateApplyService().RecoverPendingTransactions(root)));
-            if (recovery.ChangedTargetOrCleanedTransaction && NeonRootMatches(root))
+            if (recovery.ChangedTargetOrCleanedTransaction && SameNeonSession(owner))
             {
                 modSourceCheckWorkflow?.InvalidateAll();
                 InvalidateNeonRecoveryCache();
@@ -242,8 +240,8 @@ public partial class MainWindow
                     $"{i.TransactionId} · {i.State}：{i.Error ?? "需要人工核对"}"))
                 : null;
         });
-        NeonRecordRecoveryStatus(root, updateStatus);
-        if (NeonRootMatches(root) && NeonRecoveryBlocked(root))
+        if (SameNeonSession(owner)) NeonRecordRecoveryStatus(root, updateStatus);
+        if (SameNeonSession(owner) && NeonRecoveryBlocked(root))
             InvalidateLifecycle("存在未解决的事务恢复异常，暂停文件写入与健康确认。");
         }
         finally { transactionWriting = wasWriting; modFileWatcher.DeferQuietPeriod(); }
@@ -1102,7 +1100,7 @@ public partial class MainWindow
         try
         {
             UseGameRoot(dialog.FolderName);
-            await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
+            await RequestNeonWork(NeonScanWork.Directory);
         }
         catch (Exception ex)
         {
@@ -1130,7 +1128,7 @@ public partial class MainWindow
                 UseGameRoot(found[0].Directory);
                 neonWorkbenchView?.ShowToast("已定位游戏目录：" + found[0].Directory);
                 busy = false;
-                await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
+                await RequestNeonWork(NeonScanWork.Directory);
                 return;
             }
             ShowNeonGameRootPickerModal(found);
@@ -1165,7 +1163,7 @@ public partial class MainWindow
                 {
                     UseGameRoot(candidate.Directory);
                     neonWorkbenchView.ShowToast("已切换游戏目录：" + candidate.Directory);
-                    _ = RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
+                    _ = RequestNeonWork(NeonScanWork.Directory);
                 }
                 catch (Exception ex)
                 {
@@ -1203,7 +1201,7 @@ public partial class MainWindow
             PlainSummary: $"检测到 {found.Count} 个《杀戮尖塔 2》安装目录，请任选本次要管理的一个。"));
     }
 
-    internal async Task RefreshNeonFullScanAndHealthAsync(bool includeLifecycle, bool userInitiated = false)
+    internal Task RefreshNeonFullScanAndHealthAsync(bool includeLifecycle, bool userInitiated = false)
     {
         if (selectedInstallRoot == null)
         {
@@ -1212,23 +1210,22 @@ public partial class MainWindow
                 neonWorkbenchView?.ShowToast("尚未选择游戏目录，请先选择或自动查找《杀戮尖塔 2》目录。", NeonTone.Amber);
                 _ = DiscoverNeonGameRootsAsync();
             }
-            return;
+            return Task.CompletedTask;
         }
-        if (busy || transactionWriting)
+        if (userInitiated && (busy || transactionWriting))
         {
-            if (userInitiated)
-            {
-                string busyMsg = neonScanning
-                    ? "正在扫描当前目录，请稍候片刻…"
-                    : transactionWriting
-                        ? "当前有文件改动正在执行，完成后可重新扫描。"
-                        : "当前有其他检查任务正在进行，请稍候…";
-                neonWorkbenchView?.ShowToast(busyMsg, transactionWriting ? NeonTone.Amber : NeonTone.Neutral, tag: neonScanning ? "scan-progress" : null);
-            }
-            return;
+            string message = neonScanning ? "正在扫描当前目录，请稍候片刻…" : transactionWriting
+                ? "当前有文件改动正在执行，完成后可重新扫描。" : "当前有其他检查任务正在进行，请稍候…";
+            neonWorkbenchView?.ShowToast(message, transactionWriting ? NeonTone.Amber : NeonTone.Neutral,
+                tag: neonScanning ? "scan-progress" : null);
         }
+        var work = includeLifecycle ? NeonScanWork.Health : NeonScanWork.Catalog;
+        return RequestNeonWork(userInitiated ? work | NeonScanWork.UserFeedback : work);
+    }
 
-        string root = selectedInstallRoot;
+    async Task RunNeonFullScanAsync(NeonScanStamp session, bool includeLifecycle, bool userInitiated)
+    {
+        string root = session.Root;
         int epoch = lifecycleEpoch;
         busy = true;
         neonScanning = true;
@@ -1242,13 +1239,14 @@ public partial class MainWindow
             if (neonTestScanDelayMs > 0)
                 await Task.Delay(neonTestScanDelayMs);
 
+            if (!SameNeonSession(session)) return;
             var definitions = sourceCurrent && onlineCatalog != null ? onlineCatalog.Patches : Catalog.Bundled;
             string revision = sourceCurrent && onlineCatalog != null ? onlineCatalog.Commit : Catalog.Revision;
 
             await NeonRecoverTransactionsAsync(root);
 
             // Recovery may itself write files. Capture the scan generation only after it has finished.
-            if (!NeonRootMatches(root)) { NeonRejectStaleScan(); return; }
+            if (!SameNeonSession(session)) { NeonRejectStaleScan(session); return; }
             epoch = lifecycleEpoch;
             var scanStamp = NeonCaptureScanStamp(root);
             // Phase 1: Fast local MOD inventory + patch scan + recovery cache preload so UI stays non-blocking.
@@ -1262,6 +1260,8 @@ public partial class MainWindow
                 return (inv, patchRep, recCache);
             }));
 
+            if (neonFixtureDataRoot != null && neonTestBeforeFullScanPublish is { } probe)
+                await probe(scanStamp);
             if (!NeonTryPublishInventory(scanStamp, scanned.inv, () =>
             {
                 neonRecoveryCacheRoot = root;
@@ -1285,7 +1285,7 @@ public partial class MainWindow
                 var hist = await Task.Run(() => ModHistory.CompareAndStore(root, NeonDataRoot));
                 if (epoch != lifecycleEpoch || !NeonScanStampCurrent(scanStamp))
                 {
-                    NeonRejectStaleScan();
+                    NeonRejectStaleScan(scanStamp);
                     return;
                 }
 
@@ -1316,7 +1316,7 @@ public partial class MainWindow
                 var evaluated = PatchLifecycle.Evaluate(root, hist, evidence, evidenceStatus, scanned.patchRep, scanned.inv);
                 if (epoch != lifecycleEpoch || !NeonScanStampCurrent(scanStamp))
                 {
-                    NeonRejectStaleScan();
+                    NeonRejectStaleScan(scanStamp);
                     return;
                 }
                 bool healthPublished = false;
@@ -1332,7 +1332,7 @@ public partial class MainWindow
                         : $"核验完成：发现变化 {hist.Changes.Length} 项 · 待人工核对 {hist.PendingReview.Length} 项。";
                     healthPublished = true;
                 });
-                if (!healthPublished) { NeonRejectStaleScan(); return; }
+                if (!healthPublished) { NeonRejectStaleScan(scanStamp); return; }
                 RecordNeonActivity("scan", $"完成补丁健康核验（{scanned.inv.Mods.Count(m => !ModPresentation.IsIndependentPatch(m))} 项普通 MOD · 变化 {hist.Changes.Length} 项）。");
                 neonWorkbenchView?.DismissToastsByTag("scan-progress");
                 neonWorkbenchView?.ShowToast("重新扫描与补丁健康核验已完成");
@@ -1346,6 +1346,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            if (!SameNeonSession(session)) return;
             modInventoryDirty = true;
             InvalidateLifecycle("扫描未完成：" + ex.Message);
             neonWorkbenchView?.DismissToastsByTag("scan-progress");

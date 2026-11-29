@@ -359,14 +359,19 @@ public partial class MainWindow
    {await Task.Delay(60);await Idle();}
   Check(modInventory!.Mods.Single(m=>m.Id=="TestSolo").Enabled==false&&!Directory.Exists(soloFolder),"actual disable button retains mod outside active directory; status="+modStatus);
   await Click("← 上一步");Check(modTogglePreview==null&&modInventory!.Mods.Single(m=>m.Id=="TestSolo").Enabled==false,"back after a file operation cannot replay stale confirmation");
-  await OpenReadyPreview(modInventory!.Mods.Single(m=>m.Id=="TestSolo").Folder,true);await Click("预览启用");await Click("确认启用");Check(modInventory!.Mods.Single(m=>m.Id=="TestSolo").Enabled&&Directory.Exists(soloFolder),"actual enable button restores mod to original directory");await Shot("04-已恢复启用");
+  await OpenReadyPreview(modInventory!.Mods.Single(m=>m.Id=="TestSolo").Folder,true);await Click("预览启用");
+  // Complete the real enable and its native quiet callback before seeding an independent health-label case.
+  await AwaitFixtureWriteAndWatchAsync(first,()=>Click("确认启用"));
+  Check(modInventory!.Mods.Single(m=>m.Id=="TestSolo").Enabled&&Directory.Exists(soloFolder),"actual enable button restores mod to original directory");await Shot("04-已恢复启用");
   ShowModDetail(modInventory.Mods.Single(m=>m.Id=="TestBase").Folder);await Idle();Check(!Controls<Button>(shell).Single(b=>b.Content?.ToString()=="预览停用").IsEnabled,"UI disables unsafe base-mod toggle and shows dependency reason");await Shot("05-前置依赖保护");
   var baseline=ModHistory.CompareAndStore(first,Path.Combine(fixtures,"ui-lifecycle-history"));
   lifecycleReport=PatchLifecycle.Evaluate(first,baseline,LifecycleEvidenceSource.Empty,"fixture",Catalog.Scan(first),ModManager.Scan(first));
   Check(lifecycleReport!=null&&HasValidLifecycleReport,"lifecycle report is present before directory change");
   Navigate("本地补丁");await Idle();
   Check(Controls<TextBlock>(shell).Any(x=>x.Text.Contains("健康：")&&!x.Text.Contains("健康：需重新检查")),
-   "valid lifecycle reports appear as live labels on the patch list");
+   $"valid lifecycle reports appear as live labels on the patch list; page={page} root={selectedInstallRoot} " +
+   $"health={HasValidLifecycleReport} stale={lifecycleStale} generation={modFileWatcher.ChangeVersion} " +
+   $"dirty={modInventoryDirty} writing={transactionWriting} busy={busy} refresh={modInventoryRefreshRunning}");
   ShowPatchEvidence("LargeHealDisplayFix");await Idle();
   Check(Controls<TextBlock>(shell).Any(x=>x.Text.Contains("检查结论：")),
    "evidence details display the matching lifecycle conclusion");

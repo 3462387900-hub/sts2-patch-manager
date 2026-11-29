@@ -767,9 +767,11 @@ public partial class MainWindow
         await ShotAtScaleAsync("09-wpf-stale-health-withdrawn-100", 1.0, 1280, 850);
 
         // Clean marker & re-verify health for patch retirement check
-        File.Delete(extMarker);
-        await Task.Delay(1000);
-        for (int i = 0; i < 80 && (busy || modInventoryRefreshRunning); i++) await Task.Delay(40);
+        await AwaitFixtureWriteAndWatchAsync(fixture, () =>
+        {
+            File.Delete(extMarker);
+            return Task.CompletedTask;
+        });
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
         await Idle();
         view.ClearToasts();
@@ -783,7 +785,9 @@ public partial class MainWindow
         await Idle();
         string hexInspectorText = string.Join(" ", Descendants<TextBlock>(view.InspectorBodyControl).Select(t => t.Text));
         Check(hexInspectorText.Contains("可安全退役") && hexInspectorText.Contains("独立补丁"),
-            "HextechRunes 精确匹配已审核上游修复 SHA-256 时，并排显示「可安全退役」与「独立补丁」");
+            $"HextechRunes 精确匹配已审核上游修复 SHA-256 时，并排显示「可安全退役」与「独立补丁」 " +
+            $"(health={HasValidLifecycleReport}, root={lifecycleReport?.Root}, epoch={neonRootEpoch}, generation={modFileWatcher.ChangeVersion}, " +
+            $"clean={modInventoryCleanVersion}, busy={busy}, active={activeNeonRequest?.Work}, pending={pendingNeonRequest?.Work})");
         await ShotAtScaleAsync("09b-wpf-retirable-patch-badges-100", 1.0, 1280, 850);
         var retireBtn = Descendants<Button>(view.InspectorBodyControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("预览安全退役 LargeHealDisplayFix"));

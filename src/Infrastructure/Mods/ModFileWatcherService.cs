@@ -4,6 +4,7 @@ namespace SpirePatch;
 
 internal sealed class ModFileChangeEventArgs : EventArgs
 {
+    public long Session { get; init; }
     public string Root { get; }
     public bool Overflow { get; }
     public bool TreeChanged { get; }
@@ -30,6 +31,7 @@ internal sealed class ModFileChangeEventArgs : EventArgs
 
 internal sealed class ModFileWatchQuietEventArgs : EventArgs
 {
+    public long Session { get; init; }
     public string Root { get; }
     public bool Overflow { get; }
     public bool TreeChanged { get; }
@@ -42,6 +44,7 @@ internal sealed class ModFileWatchQuietEventArgs : EventArgs
 
 internal sealed class ModFileWatchFailureEventArgs : EventArgs
 {
+    public long Session { get; init; }
     public string Root { get; }
     public string Message { get; }
     public ModFileWatchFailureEventArgs(string root, string message) { Root = root; Message = message; }
@@ -76,7 +79,8 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
 
     readonly object gate = new();
     readonly List<FileSystemWatcher> watchers = [];
-    readonly Timer debounce;
+    Timer? debounce;
+    long session;
     readonly TimeSpan debounceDelay;
     string? watchedRoot;
     bool dirty;
@@ -92,6 +96,7 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
     // Read-only synchronization points for Application workflows. These values are
     // updated under the same lock as watcher events, before UI dispatch is required.
     public string? CurrentRoot { get { lock (gate) return watchedRoot; } }
+    public bool IsSession(long expected) { lock (gate) return !disposed && expected == session; }
     public int ChangeVersion { get { lock (gate) return changeVersion; } }
 
     /// <summary>
@@ -117,13 +122,12 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
     public ModFileWatcherService(TimeSpan? debounceDelay = null)
     {
         this.debounceDelay = debounceDelay ?? TimeSpan.FromMilliseconds(850);
-        debounce = new Timer(OnDebounceElapsed, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     public void Start(string root)
     {
         root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
-        string? failure = null;
+        ModFileWatchFailureEventArgs? failure = null;
         lock (gate)
         {
             ThrowIfDisposed();
@@ -131,6 +135,9 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
                 return;
 
             StopWatchersLocked();
+            long current = ++session;
+            debounce?.Dispose();
+            debounce = new Timer(_ => OnDebounceElapsed(current), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             watchedRoot = root;
             dirty = false;
             overflow = false;
@@ -146,12 +153,12 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
                 watchedRoot = null;
                 dirty = true;
                 overflow = true;
-                failure = error.Message;
+                failure = new(root, error.Message) { Session = session };
             }
         }
 
         if (failure is not null)
-            MonitoringFailed?.Invoke(this, new(root, failure));
+            MonitoringFailed?.Invoke(this, failure);
     }
 
     public void Stop()
@@ -159,7 +166,9 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
         lock (gate)
         {
             if (disposed) return;
-            debounce.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            ++session;
+            debounce?.Dispose();
+            debounce = null;
             StopWatchersLocked();
             watchedRoot = null;
             dirty = false;
@@ -174,7 +183,7 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
         lock (gate)
         {
             if (disposed || watchedRoot is null || !dirty) return;
-            debounce.Change(debounceDelay, Timeout.InfiniteTimeSpan);
+            debounce?.Change(debounceDelay, Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -245,8 +254,9 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
             watcher.Filters.Add(ModManager.StorageName);
         }
 
+        long owner = session;
         void FileChanged(FileSystemEventArgs e) =>
-            QueueChange(root, overflow: false, treeChanged: onlyTopFolders,
+            QueueChange(root, owner, overflow: false, treeChanged: onlyTopFolders,
                 watchPath: folder, changedPath: e.FullPath, oldPath: (e as RenamedEventArgs)?.OldFullPath,
                 changeType: e.ChangeType, notifyMask: watcher.NotifyFilter);
 
@@ -254,7 +264,7 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
         watcher.Created += (_, e) => FileChanged(e);
         watcher.Deleted += (_, e) => FileChanged(e);
         watcher.Renamed += (_, e) => FileChanged(e);
-        watcher.Error += (_, e) => QueueChange(root, overflow: true, treeChanged: onlyTopFolders,
+        watcher.Error += (_, e) => QueueChange(root, owner, overflow: true, treeChanged: onlyTopFolders,
             watchPath: folder, notifyMask: watcher.NotifyFilter, error: e.GetException()?.ToString());
 
         watchers.Add(watcher);
@@ -283,14 +293,14 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
         }
     }
 
-    void QueueChange(string root, bool overflow, bool treeChanged,
+    void QueueChange(string root, long? owner, bool overflow, bool treeChanged,
         string? watchPath = null, string? changedPath = null, string? oldPath = null,
         WatcherChangeTypes? changeType = null, NotifyFilters? notifyMask = null, string? error = null)
     {
         ModFileChangeEventArgs args;
         lock (gate)
         {
-            if (disposed || !root.Equals(watchedRoot, StringComparison.OrdinalIgnoreCase))
+            if (disposed || (owner.HasValue && owner != session) || !root.Equals(watchedRoot, StringComparison.OrdinalIgnoreCase))
                 return;
 
             // Classify under the same lock as generation publication. Only a
@@ -307,28 +317,28 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
             this.treeChanged |= treeChanged;
             changeVersion++;
             args = new(root, overflow, treeChanged, changeVersion, first,
-                watchPath, changedPath, oldPath, changeType, notifyMask, error);
-            debounce.Change(debounceDelay, Timeout.InfiniteTimeSpan);
+                watchPath, changedPath, oldPath, changeType, notifyMask, error) { Session = session };
+            debounce?.Change(debounceDelay, Timeout.InfiniteTimeSpan);
         }
 
         ChangeDetected?.Invoke(this, args);
     }
 
-    void OnDebounceElapsed(object? state)
+    void OnDebounceElapsed(long owner)
     {
         ModFileWatchQuietEventArgs? args = null;
         lock (gate)
         {
-            if (disposed || watchedRoot is null || !dirty)
+            if (disposed || owner != session || watchedRoot is null || !dirty)
                 return;
-            args = new(watchedRoot, overflow, treeChanged, changeVersion);
+            args = new(watchedRoot, overflow, treeChanged, changeVersion) { Session = session };
         }
 
         QuietPeriodElapsed?.Invoke(this, args);
     }
 
     internal void SimulateBufferOverflowForTests(string root) =>
-        QueueChange(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), overflow: true, treeChanged: true);
+        QueueChange(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), null, overflow: true, treeChanged: true);
 
     void StopWatchersLocked()
     {
@@ -350,11 +360,12 @@ internal sealed class ModFileWatcherService : IModFileWatcherService
         lock (gate)
         {
             if (disposed) return;
-            debounce.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            ++session;
+            debounce?.Dispose();
+            debounce = null;
             StopWatchersLocked();
             watchedRoot = null;
             disposed = true;
         }
-        debounce.Dispose();
     }
 }
