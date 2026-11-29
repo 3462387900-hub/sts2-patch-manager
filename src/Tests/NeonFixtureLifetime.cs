@@ -11,7 +11,7 @@ public partial class MainWindow
     TaskCompletionSource? releaseOnCaptureFailure;
     bool closingFailedNeonCapture;
 
-    internal async Task InjectNeonCaptureFailureAsync(string parent, bool holdFixture)
+    internal async Task RunNeonCaptureExitProbeAsync(string parent, bool holdFixture, bool normalExit)
     {
         await SetupNeonIsolatedFixtureAsync(Path.GetFullPath(parent));
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -22,6 +22,12 @@ public partial class MainWindow
         if (!transactionWriting || !neonWorkbenchView.IsModToggleInFlight("Ray"))
             throw new InvalidOperationException("Exit probe did not enter the write transaction.");
         if (!holdFixture) releaseOnCaptureFailure = gate;
+        if (normalExit)
+        {
+            File.WriteAllText(Path.Combine(neonFixtureDataRoot!, "exit-probe-entered.txt"),
+                $"normal exit requested while writing={transactionWriting} busy={busy}");
+            return;
+        }
         throw new InvalidOperationException("Injected Neon fixture failure during Ray write.");
     }
 

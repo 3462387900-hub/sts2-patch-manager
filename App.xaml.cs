@@ -105,7 +105,13 @@ public partial class App : Application
             window.Show();
             // Cleanup only on a later normal launch, never while the update worker is confirming a restart.
             if(e.Args.Length==0)_=window.CleanupOnNormalLaunchAsync();
-            if(e.Args.Contains("--capture-neon-exit-probe")) { await window.InjectNeonCaptureFailureAsync(e.Args[1], e.Args.Contains("--hold-fixture")); throw new InvalidOperationException("Exit probe returned without injecting failure."); }
+            if(e.Args.Contains("--capture-neon-exit-probe"))
+            {
+                bool normalExit = e.Args.Contains("--normal-exit");
+                await window.RunNeonCaptureExitProbeAsync(e.Args[1], e.Args.Contains("--hold-fixture"), normalExit);
+                if (!normalExit) throw new InvalidOperationException("Exit probe returned without injecting failure.");
+                Shutdown(0);return;
+            }
             if(e.Args.Contains("--capture-neon-workbench")) { await window.CaptureNeonWorkbenchAsync(e.Args[1],e.Args[2]); Shutdown(); }
             if(e.Args.Contains("--capture-neon-motion")) { await window.CaptureNeonMotionAsync(e.Args[1],e.Args[2]); Shutdown(); }
             if(e.Args.Contains("--capture-neon-toggle-repro")) { await window.CaptureNeonToggleReproAsync(e.Args[1],e.Args[2],e.Args.Contains("--record-only-trace")); Shutdown(); }
