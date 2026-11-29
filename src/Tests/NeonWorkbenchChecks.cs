@@ -1255,6 +1255,7 @@ public partial class MainWindow
         view.SelectMod("Ray");
         await Idle();
 
+        neonTestHoldRescan = true;
         neonTestScanOverride = _ => throw new IOException("模拟恢复后清单重扫读取受阻");
         try
         {
@@ -1280,9 +1281,34 @@ public partial class MainWindow
         // Clicking inline "重新扫描" recovers cleanly!
         var inlineRescanBtn = Descendants<Button>(view.InspectorBodyControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("重新扫描核验依赖"));
-        Click(inlineRescanBtn);
-        for (int i = 0; i < 120 && (busy || transactionWriting || modInventoryRefreshRunning); i++) await Task.Delay(40);
-        await Idle();
+        var quietBackend = new RecordingOrphanBackend();
+        modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, quietBackend, TimeSpan.Zero);
+        var readBeforeQuiet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseInlineScan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        neonTestBeforeFullScanPublish = _ =>
+        {
+            readBeforeQuiet.TrySetResult();
+            return releaseInlineScan.Task.WaitAsync(TimeSpan.FromSeconds(12));
+        };
+        try
+        {
+            Click(inlineRescanBtn);
+            for (int i = 0; i < 120 && (!readBeforeQuiet.Task.IsCompleted || pendingNeonRequest?.Quiet == null); i++)
+                await Task.Delay(40);
+            Check(neonScanning && readBeforeQuiet.Task.IsCompleted && pendingNeonRequest?.Quiet != null,
+                "原位重新扫描发布前已有真实 quiet 排队；" + ToggleState());
+        }
+        finally
+        {
+            neonTestHoldRescan = false;
+            neonTestBeforeFullScanPublish = null;
+            releaseInlineScan.TrySetResult();
+            NeonSchedulePendingRescan();
+        }
+        await SettleToggleWorkAsync();
+        Check(!ToggleWorkPending() && quietBackend.Scans == 0,
+            $"原位重新扫描覆盖同代变化后，旧清单扫描次数={quietBackend.Scans}；" + ToggleState());
+        modInventoryRefresh = null;
         Check(view.GetInlineToggleStatus("STS2-RitsuLib") == null &&
               view.CurrentSnapshot!.AllRows.Single(r => r.Mod.Id == "STS2-RitsuLib").Mod.Enabled &&
               !view.CurrentSnapshot!.AllRows.Single(r => r.Mod.Id == "Ray").HasDanger,
@@ -1319,11 +1345,10 @@ public partial class MainWindow
         var intentToggleDisable = Descendants<Button>(intentRow)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("停用 敌人意图预测图谱 2"));
         Click(intentToggleDisable);
-        for (int i = 0; i < 120 && (busy || transactionWriting || modInventoryRefreshRunning); i++) await Task.Delay(40);
-        await Idle();
+        await SettleToggleWorkAsync();
 
-        Check(!view.IsModalOpen && !ModManager.Scan(halfFixture).Mods.Single(m => m.Id == "intentgraph2").Enabled,
-            "普通单 MOD 行内果冻开关直接停用生效（真实移入保留区且无重弹窗打断）");
+        Check(!ToggleWorkPending() && !view.IsModalOpen && !ModManager.Scan(halfFixture).Mods.Single(m => m.Id == "intentgraph2").Enabled,
+            "普通单 MOD 行内果冻开关直接停用生效（真实移入保留区且无重弹窗打断）；" + ToggleState());
         view.SelectMod("intentgraph2");
         await Idle();
         Check(AllText(view.InspectorBodyControl).Contains("已停用，文件完整保留在停用区"),
@@ -1334,12 +1359,11 @@ public partial class MainWindow
         var intentToggleEnable = Descendants<Button>(intentRow)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("启用 敌人意图预测图谱 2"));
         Click(intentToggleEnable);
-        for (int i = 0; i < 120 && (busy || transactionWriting || modInventoryRefreshRunning); i++) await Task.Delay(40);
-        await Idle();
+        await SettleToggleWorkAsync();
 
-        Check(!view.IsModalOpen && ModManager.Scan(halfFixture).Mods.Single(m => m.Id == "intentgraph2").Enabled &&
+        Check(!ToggleWorkPending() && !view.IsModalOpen && ModManager.Scan(halfFixture).Mods.Single(m => m.Id == "intentgraph2").Enabled &&
               AllText(view.InspectorBodyControl).Contains("已恢复启用"),
-            "普通单 MOD 行内果冻开关再次点击直接恢复启用并更新原位回执");
+            "普通单 MOD 行内果冻开关再次点击直接恢复启用并更新原位回执；" + ToggleState());
 
         // --------------------------------------------------------------------
         // STEP 13: Native Neon Batch Toggle via ModToggleWorkflowService (Zero Legacy ModBatchDialogs!)

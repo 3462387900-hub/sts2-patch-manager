@@ -491,17 +491,20 @@ public partial class MainWindow
             ExpandTechnicalDetailsByDefault: actionableCount == 0));
     }
 
+    bool NeonRejectBusyToggle(string retry)
+    {
+        if (!busy && !transactionWriting) return false;
+        string reason = transactionWriting ? "正在写入文件" : neonScanning ? "正在扫描目录" : "正在处理其他操作";
+        neonWorkbenchView?.ShowToast($"{reason}。完成后请{retry}。", NeonTone.Amber);
+        return true;
+    }
+
     async Task NeonConfirmBatchToggleAsync(ModToggleBatchPreview preview)
     {
         using var ioScope = CoordinateNeonRootIo();
         if (selectedInstallRoot == null || neonWorkbenchView == null) return;
         string verb = preview.Enable ? "启用" : "停用";
-        if (busy || transactionWriting)
-        {
-            string reason = transactionWriting ? "正在写入文件" : neonScanning ? "正在扫描目录" : "正在处理其他操作";
-            neonWorkbenchView.ShowToast($"{reason}。完成后请重新点击「批量{verb}」并确认。", NeonTone.Amber);
-            return;
-        }
+        if (NeonRejectBusyToggle($"重新点击「批量{verb}」并确认")) return;
         string root = preview.Root;
         if (!NeonCanWrite(root)) return;
         bool writing = false;
@@ -1401,7 +1404,7 @@ public partial class MainWindow
     {
         using var ioScope = CoordinateNeonRootIo();
         if (selectedInstallRoot == null || modInventory == null || neonWorkbenchView == null) return;
-        if (busy || transactionWriting) return;
+        if (NeonRejectBusyToggle("重新打开此 MOD 的启停预览")) return;
 
         string root = selectedInstallRoot;
         bool running = await CheckGameRunningOffUiAsync(root);
@@ -1493,7 +1496,7 @@ public partial class MainWindow
     async Task NeonApplyTogglePlanAsync(ModTogglePlan plan, string displayName)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || !NeonCanWrite(plan.Root)) return;
+        if (NeonRejectBusyToggle("重新打开启停预览并确认") || !NeonCanWrite(plan.Root)) return;
         busy = true;
         transactionWriting = true;
         modTogglePreview = null;
@@ -1541,8 +1544,9 @@ public partial class MainWindow
     async Task NeonDirectToggleModAsync(ManagedMod snapshotMod, string? contextDependentModId)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || selectedInstallRoot == null || modInventory == null || neonWorkbenchView == null)
+        if (selectedInstallRoot == null || modInventory == null || neonWorkbenchView == null)
             return;
+        if (NeonRejectBusyToggle("重新点击此 MOD 的开关")) return;
         if (neonWorkbenchView.IsModToggleInFlight(snapshotMod.Id))
             return;
 
