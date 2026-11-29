@@ -103,10 +103,8 @@ internal sealed partial class NeonWorkbenchView
         var orphanCb = NeonWidgets.CreateJellyToggleCheckBox(
             isChecked: s.OrphanAutoStopEnabled,
             automationName: "目标 MOD 删除后自动停用孤立补丁",
-            onToggled: nextVal => RequestToggleOrphanAutoStop?.Invoke(nextVal),
-            previousChecked: lastOrphanAutoStopState,
+            save: nextVal => SaveOrphanAutoStop?.Invoke(nextVal) == true,
             animHost: this);
-        lastOrphanAutoStopState = s.OrphanAutoStopEnabled;
         orphanCb.Margin = new Thickness(0, 0, 8, 0);
         var orphanLbl = NeonWidgets.Text("目标 MOD 删除后自动停用孤立补丁", 12, NeonPalette.InkPrimary, FontWeights.Medium);
         orphanLbl.VerticalAlignment = VerticalAlignment.Center;

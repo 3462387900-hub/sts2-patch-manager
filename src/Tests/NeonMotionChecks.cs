@@ -373,21 +373,48 @@ public partial class MainWindow
             double jellyMaxWidth = NeonMotion.JellyKnobRestWidth;
             double jellyMinX = double.MaxValue, jellyMaxX = double.MinValue;
             int foundFrames = 0;
-            orphanSwitch.IsChecked = !initialOrphan;
-            await SampleOverAsync(() =>
+            var toggleProvider = (System.Windows.Automation.Provider.IToggleProvider)
+                new System.Windows.Automation.Peers.CheckBoxAutomationPeer(orphanSwitch);
+            var originalKnob = FindOrphanKnob();
+            int orphanFlips = 0;
+            void CountFlip(Border knob, string kind, bool from, bool to, double x)
             {
-                var k = FindOrphanKnob();
-                if (k == null) return NeonMotion.JellyKnobRestWidth;
-                foundFrames++;
-                double w = double.IsNaN(k.Width) ? NeonMotion.JellyKnobRestWidth : k.Width;
-                double kx = ReadTransformX(k);
-                if (w > jellyMaxWidth) jellyMaxWidth = w;
-                if (kx < jellyMinX) jellyMinX = kx;
-                if (kx > jellyMaxX) jellyMaxX = kx;
-                return w;
-            }, 430);
-            await Settle(140);
+                if (kind == "flip") orphanFlips++;
+            }
+            NeonMotion.DebugJellyEvent += CountFlip;
+            try
+            {
+                toggleProvider.Toggle();
+                await SampleOverAsync(() =>
+                {
+                    var k = FindOrphanKnob();
+                    if (k == null) return NeonMotion.JellyKnobRestWidth;
+                    foundFrames++;
+                    double w = double.IsNaN(k.Width) ? NeonMotion.JellyKnobRestWidth : k.Width;
+                    double kx = ReadTransformX(k);
+                    if (w > jellyMaxWidth) jellyMaxWidth = w;
+                    if (kx < jellyMinX) jellyMinX = kx;
+                    if (kx > jellyMaxX) jellyMaxX = kx;
+                    return w;
+                }, 430);
+                await Settle(140);
+            }
+            finally { NeonMotion.DebugJellyEvent -= CountFlip; }
             var settledKnob = FindOrphanKnob();
+            Check(ReferenceEquals(originalKnob, settledKnob) && originalKnob != null && orphanSwitch.IsLoaded,
+                "保存孤立补丁设置后仍为原 CheckBox 和滑块");
+            Check(view.CurrentSnapshot?.OrphanAutoStopEnabled == !initialOrphan &&
+                  OrphanPatchAutoStop.Enabled(NeonDataRoot) == !initialOrphan, "保存后界面与持久设置同步");
+            if (!SystemParameters.HighContrast) Check(orphanFlips == 1, $"保存只启动一次翻转（{orphanFlips}）");
+            using (var locked = File.Open(Path.Combine(NeonDataRoot, "自动停用补丁设置.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                toggleProvider.Toggle();
+                Check(orphanSwitch.IsChecked == !initialOrphan && view.CurrentSnapshot?.OrphanAutoStopEnabled == !initialOrphan &&
+                      OrphanPatchAutoStop.Enabled(NeonDataRoot) == !initialOrphan && ReferenceEquals(originalKnob, FindOrphanKnob()),
+                    "原子保存失败时开关、快照、磁盘保持上次成功状态");
+                Check(Descendants<TextBlock>(view.ToastRackControl).Any(x => x.Text.Contains("保存自动停用设置失败")),
+                    "原子保存失败时显示原因");
+            }
             double finalKnobW = settledKnob?.Width ?? 0.0;
             if (!SystemParameters.HighContrast)
             {
@@ -533,23 +560,19 @@ public partial class MainWindow
                 if (kx > rowKnobMaxX) rowKnobMaxX = kx;
                 return w;
             }, 390);
-            await Settle(140);
+            await WaitForToggleAsync("Ray");
             var settledRayKnob = view.TryGetModRowToggleKnob("Ray");
+            Check(ReferenceEquals(settledRayKnob, rayKnob), "Ray 停用后仍为同一滑块");
             if (!SystemParameters.HighContrast)
             {
-                Check(ReferenceEquals(settledRayKnob, rayKnob) &&
-                      rowKnobPeakW > 17.5 &&
-                      Math.Abs((settledRayKnob?.Width ?? 0.0) - NeonMotion.JellyKnobRestWidth) < 0.25 &&
-                      (view.TryGetModRowSlowBadge("Ray")?.Visibility ?? Visibility.Collapsed) != Visibility.Visible,
-                    $"单个 MOD 行开关快速停用时滑块实例不重建、完整播完果冻拉伸与回弹（采样 {rowFlipSamples} 帧，峰值宽 {rowKnobPeakW:F1}px）");
+                Check(rowKnobPeakW > 17.5, $"Ray 中段拉伸（{rowFlipSamples} 帧，峰值宽 {rowKnobPeakW:F1}px）");
+                Check(Math.Abs((settledRayKnob?.Width ?? 0.0) - NeonMotion.JellyKnobRestWidth) < 0.25, "Ray 动画完成后宽度回稳");
             }
-            for (int i = 0; i < 40 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
-                await Task.Delay(20);
+            Check(view.TryGetModRowSlowBadge("Ray")?.Visibility != Visibility.Visible, "Ray 完成后慢提示收起");
             rayToggleBtn = view.TryGetModRowToggleButton("Ray");
             rayToggleBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rayToggleBtn));
             await Settle(390);
-            for (int i = 0; i < 40 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
-                await Task.Delay(20);
+            await WaitForToggleAsync("Ray");
             await Idle();
 
             // ----------------------------------------------------------------

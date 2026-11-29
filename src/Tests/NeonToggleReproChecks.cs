@@ -82,7 +82,8 @@ public partial class MainWindow
             int observeMs,
             bool simulateMouseLeaveOnShift,
             List<MotionFrame>? frameSink = null,
-            double captureScale = 3.0)
+            double captureScale = 3.0,
+            Action? observe = null)
         {
             var events = new List<ToggleTraceEvent>();
             var samples = new List<ToggleSample>();
@@ -136,7 +137,7 @@ public partial class MainWindow
                 bool bannerVis = view.WatcherBannerControl.Visibility == Visibility.Visible;
                 bool healthOk = view.CurrentSnapshot?.IsLifecycleHealthValid == true;
                 samples.Add(new(sw.Elapsed.TotalMilliseconds, x, w, ReadRowIndex(view, modId), bannerVis, healthOk));
-                if (capturedSnaps != null)
+                if (capturedSnaps != null && sw.Elapsed.TotalMilliseconds <= observeMs * captureScale)
                     capturedSnaps.Add((SnapshotClient(), sw.Elapsed.TotalMilliseconds));
             }
 
@@ -174,8 +175,11 @@ public partial class MainWindow
 
                 bool sentLeave = false;
                 double targetMs = observeMs * captureScale;
-                while (sw.Elapsed.TotalMilliseconds < targetMs)
+                while (sw.Elapsed.TotalMilliseconds < targetMs || !ToggleSettled(modId))
                 {
+                    if (sw.Elapsed.TotalSeconds > 20)
+                        throw new TimeoutException(scenarioName + " " + ToggleWaitState(modId));
+                    observe?.Invoke();
                     await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
                     await Task.Delay(12);
                     if (simulateMouseLeaveOnShift && !sentLeave && view.WatcherBannerControl.Visibility == Visibility.Visible)
@@ -260,14 +264,13 @@ public partial class MainWindow
             Check(s1StartIdx >= 0 && s1StartIdx <= 9,
                 $"第 2 页待停用 MOD {disableModId} 位于第 2 页启用区前排（idx={s1StartIdx}）");
 
-            var (s1Events, s1Samples) = await RunTracedClickAsync(
-                "S1_Page2_Disable_Reorder_HealthBanner",
-                disableModId,
-                observeMs: 920,
-                simulateMouseLeaveOnShift: true,
-                frameSink: recordedFrames,
-                captureScale: traceScale);
-
+            List<ToggleTraceEvent> s1Events;
+            List<ToggleSample> s1Samples;
+            using (var fast = new FastFixtureDisable(this, disableModId))
+            {
+                (s1Events, s1Samples) = await RunTracedClickAsync(
+                    "S1_Page2_Disable_Reorder_HealthBanner", disableModId, 920, true, recordedFrames, traceScale);
+            }
             int s1Flips = s1Events.Count(e => e.Kind == "jelly:flip");
             double s1FirstFlipMs = s1Events.FirstOrDefault(e => e.Kind == "jelly:flip")?.Ms / traceScale ?? -1;
             double s1FlipEndMs = s1Events.FirstOrDefault(e => e.Kind == "jelly:flip-completed")?.Ms / traceScale ?? -1;
@@ -315,13 +318,51 @@ public partial class MainWindow
             Check(ReadRowIndex(view, enableCrossId) >= 0 && view.CurrentSnapshot!.IsLifecycleHealthValid,
                 $"场景2 前置：{enableCrossId} 位于第 2 页停用区且健康状态有效");
 
-            var (s2Events, s2Samples) = await RunTracedClickAsync(
-                "S2_Page2_Enable_CrossPage_Unselected",
-                enableCrossId,
-                observeMs: 920,
-                simulateMouseLeaveOnShift: true,
-                frameSink: recordedFrames,
-                captureScale: traceScale);
+            var releaseWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var scanningAfterApply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var releaseScan = new ManualResetEventSlim();
+            bool sawPending = false, sawCommittedBeforeReorder = false;
+            neonTestBeforeToggleApply = () => releaseWrite.Task;
+            neonTestScanOverride = scanRoot =>
+            {
+                scanningAfterApply.TrySetResult();
+                if (!releaseScan.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException("held post-apply scan");
+                return ModManager.Scan(scanRoot);
+            };
+            List<ToggleTraceEvent> s2Events;
+            List<ToggleSample> s2Samples;
+            try
+            {
+                (s2Events, s2Samples) = await RunTracedClickAsync(
+                    "S2_Page2_Enable_CrossPage_Unselected", enableCrossId, 920, true, recordedFrames, traceScale,
+                    observe: () =>
+                    {
+                        if (!sawPending && view.IsInlineToggleSlowPending(enableCrossId))
+                        {
+                            Check(transactionWriting && view.CurrentSnapshot!.IsLifecycleHealthValid &&
+                                ReadRowIndex(view, enableCrossId) >= 0, "慢写挂起时健康仍有效，第二页显示处理中");
+                            sawPending = true;
+                            releaseWrite.TrySetResult();
+                        }
+                        if (!sawCommittedBeforeReorder && scanningAfterApply.Task.IsCompleted)
+                        {
+                            Check(view.WatcherBannerControl.Visibility == Visibility.Visible &&
+                                !view.CurrentSnapshot!.IsLifecycleHealthValid && ReadRowIndex(view, enableCrossId) >= 0 &&
+                                File.Exists(Path.Combine(root, "mods", enableCrossId, enableCrossId + ".dll")),
+                                "真实 Apply 已启用文件，健康横幅先于跨页重排");
+                            sawCommittedBeforeReorder = true;
+                            releaseScan.Set();
+                        }
+                    });
+            }
+            finally
+            {
+                releaseWrite.TrySetResult();
+                releaseScan.Set();
+                neonTestBeforeToggleApply = null;
+                neonTestScanOverride = null;
+            }
+            Check(sawPending && sawCommittedBeforeReorder, "观察到挂起、提交、横幅与释放后的重排序列");
 
             int s2Flips = s2Events.Count(e => e.Kind == "jelly:flip");
             double s2FirstFlipMs = s2Events.FirstOrDefault(e => e.Kind == "jelly:flip")?.Ms / traceScale ?? -1;
@@ -430,6 +471,8 @@ public partial class MainWindow
             CloseModWatch();
         }
 
+        if (recordOnlyTrace && checks.Any(line => line.StartsWith("FAIL ")))
+            throw new InvalidOperationException(checks.First(line => line.StartsWith("FAIL ")));
         if (recordedFrames != null && recordedFrames.Count > 0)
         {
             string framesDir = Path.Combine(output, "frames");

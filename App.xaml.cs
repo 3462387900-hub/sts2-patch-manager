@@ -11,6 +11,10 @@ public partial class App : Application
         try{managerHeld=managerInstance.WaitOne(0);}catch(AbandonedMutexException){managerHeld=true;}
         return managerHeld;
     }
+    static bool IsNeonOffscreenCheck(string arg) => arg is "--capture-neon-exit-probe" or "--capture-neon-motion"
+        or "--capture-neon-toggle-repro" or "--capture-neon-workbench" or "--neon-p1-self-test"
+        or "--neon-p2-self-test" or "--neon-perf-self-test";
+
     protected override void OnExit(ExitEventArgs e){if(managerHeld)managerInstance?.ReleaseMutex();managerInstance?.Dispose();base.OnExit(e);}
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -94,6 +98,7 @@ public partial class App : Application
             window.Show();
             // Cleanup only on a later normal launch, never while the update worker is confirming a restart.
             if(e.Args.Length==0)_=window.CleanupOnNormalLaunchAsync();
+            if(e.Args.Contains("--capture-neon-exit-probe")) { await window.InjectNeonCaptureFailureAsync(e.Args[1], e.Args.Contains("--hold-fixture")); throw new InvalidOperationException("Exit probe returned without injecting failure."); }
             if(e.Args.Contains("--capture-neon-workbench")) { await window.CaptureNeonWorkbenchAsync(e.Args[1],e.Args[2]); Shutdown(); }
             if(e.Args.Contains("--capture-neon-motion")) { await window.CaptureNeonMotionAsync(e.Args[1],e.Args[2]); Shutdown(); }
             if(e.Args.Contains("--capture-neon-toggle-repro")) { await window.CaptureNeonToggleReproAsync(e.Args[1],e.Args[2],e.Args.Contains("--record-only-trace")); Shutdown(); }
@@ -109,6 +114,13 @@ public partial class App : Application
             if(e.Args.Contains("--capture-online")) { await window.CaptureOnlineAsync(e.Args.Last()); Shutdown(); }
             if(e.Args.Contains("--capture-installer")) { await window.CaptureInstallerAsync(e.Args[1],e.Args[2],e.Args[3]); Shutdown(); }
         }
-        catch(Exception ex) { File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"startup-error.txt"),ex.ToString()); if(e.Args.Length==0)MessageBox.Show(ex.Message,"尖塔修补站");Shutdown(1); }
+        catch(Exception ex)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "startup-error.txt"), ex.ToString());
+            if (MainWindow is SpirePatch.MainWindow failedWindow && e.Args.Any(IsNeonOffscreenCheck))
+                await failedWindow.DrainFailedNeonFixtureAsync();
+            if(e.Args.Length==0) MessageBox.Show(ex.Message,"尖塔修补站");
+            Shutdown(1);
+        }
     }
 }

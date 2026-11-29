@@ -144,7 +144,7 @@ public partial class MainWindow
         view.RequestRefreshOnlinePatches += () => _ = NeonRefreshOnlinePatchesAsync();
         view.RequestPreviewOrganizePatches += () => _ = NeonPreviewOrganizePatchesAsync();
         view.RequestPreviewPatchInstall += ids => _ = NeonPreviewPatchInstallAsync(ids);
-        view.RequestToggleOrphanAutoStop += enabled =>
+        view.SaveOrphanAutoStop = enabled =>
         {
             try
             {
@@ -152,11 +152,14 @@ public partial class MainWindow
                 neonCachedOrphanAutoStop = enabled;
                 RecordNeonActivity("patch", enabled ? "开启了目标 MOD 删除后自动安全停用孤立补丁。" : "关闭了孤立补丁自动停用。");
                 view.ShowToast(enabled ? "已开启：目标 MOD 全部删除后自动安全停用其孤立补丁" : "已关闭孤立补丁自动停用");
-                RefreshNeonWorkbench(preserveViewport: true);
+                if (view.CurrentSnapshot is { } snapshot)
+                    view.UpdateOrphanAutoStopOnly(enabled, snapshot.Recovery with { ActivityLog = neonActivityLog.ToArray() });
+                return true;
             }
             catch (Exception ex)
             {
                 view.ShowToast("保存自动停用设置失败：" + ex.Message, NeonTone.Cinnabar);
+                return false;
             }
         };
         view.RequestAcknowledgeModReview += patch => NeonOpenAcknowledgeModReviewModal(patch);

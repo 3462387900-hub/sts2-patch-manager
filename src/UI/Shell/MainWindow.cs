@@ -56,6 +56,11 @@ public partial class MainWindow : Window
     }
     catch(Exception cleanupError)
     {
+     if (closingFailedNeonCapture && IsolatedNeonCapture)
+     {
+      File.AppendAllText(System.IO.Path.Combine(neonFixtureDataRoot!, "capture-exit.txt"), "preview cleanup: " + cleanupError + Environment.NewLine);
+      return;
+     }
      e.Cancel=true;
      MessageBox.Show(this,"本地 ZIP 隔离暂存尚未清理，窗口保持打开以便处理：\n"+cleanupError.Message,
       "暂存清理未完成",MessageBoxButton.OK,MessageBoxImage.Warning);

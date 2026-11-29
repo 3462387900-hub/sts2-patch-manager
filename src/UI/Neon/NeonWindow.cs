@@ -1593,6 +1593,8 @@ public partial class MainWindow
         ModTogglePlan? plan = null;
         try
         {
+            if (neonFixtureRoot == root && neonTestBeforeToggleApply != null)
+                await neonTestBeforeToggleApply();
             if (neonTestRestoreStageDelayMs > 0)
                 await Task.Delay(neonTestRestoreStageDelayMs);
             if (await CheckGameRunningOffUiAsync(root))

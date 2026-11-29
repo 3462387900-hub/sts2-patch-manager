@@ -881,14 +881,9 @@ public static class NeonWidgets
     public static CheckBox CreateJellyToggleCheckBox(
         bool isChecked,
         string automationName,
-        Action<bool> onToggled,
-        bool? previousChecked = null,
+        Func<bool, bool> save,
         FrameworkElement? animHost = null)
     {
-        bool shouldAnimateFlip = previousChecked.HasValue && previousChecked.Value != isChecked &&
-                                 animHost != null && NeonMotion.CanAnimate(animHost);
-        bool visualStartOn = shouldAnimateFlip ? previousChecked!.Value : isChecked;
-
         var knob = new Border
         {
             Width = NeonMotion.JellyKnobRestWidth,
@@ -901,7 +896,7 @@ public static class NeonWidgets
             UseLayoutRounding = false
         };
         Canvas.SetTop(knob, 2.5);
-        NeonMotion.SetJellyKnobRest(knob, visualStartOn);
+        NeonMotion.SetJellyKnobRest(knob, isChecked);
 
         var trackCanvas = new Canvas { Width = 36, Height = 20, ClipToBounds = false };
         trackCanvas.Children.Add(knob);
@@ -911,7 +906,7 @@ public static class NeonWidgets
             Width = 36,
             Height = 20,
             CornerRadius = new CornerRadius(10),
-            Background = visualStartOn ? NeonPalette.Sage : NeonPalette.BorderMedium,
+            Background = isChecked ? NeonPalette.Sage : NeonPalette.BorderMedium,
             SnapsToDevicePixels = false,
             UseLayoutRounding = false,
             Child = trackCanvas
@@ -946,35 +941,22 @@ public static class NeonWidgets
         cb.MouseLeave += (_, _) => ReleasePress();
         cb.LostMouseCapture += (_, _) => ReleasePress();
 
-        cb.Checked += (_, _) =>
+        void Changed(object sender, RoutedEventArgs args)
         {
-            jellyPressed = false;
-            bool prev = currentState;
-            currentState = true;
-            NeonMotion.PlayJellyToggleFlip(animHost ?? cb, track, knob, prev, true, isLocked: false);
-            onToggled(true);
-        };
-        cb.Unchecked += (_, _) =>
-        {
-            jellyPressed = false;
-            bool prev = currentState;
-            currentState = false;
-            NeonMotion.PlayJellyToggleFlip(animHost ?? cb, track, knob, prev, false, isLocked: false);
-            onToggled(false);
-        };
-
-        if (shouldAnimateFlip)
-        {
-            bool played = false;
-            void StartFlip()
+            bool next = cb.IsChecked == true;
+            if (next == currentState) return;
+            ReleasePress();
+            if (!save(next))
             {
-                if (played) return;
-                played = true;
-                NeonMotion.PlayJellyToggleFlip(animHost ?? cb, track, knob, previousChecked!.Value, isChecked, isLocked: false);
+                cb.IsChecked = currentState;
+                return;
             }
-            if (knob.IsLoaded) StartFlip();
-            else knob.Loaded += (_, _) => StartFlip();
+            bool previous = currentState;
+            currentState = next;
+            NeonMotion.PlayJellyToggleFlip(animHost ?? cb, track, knob, previous, next, isLocked: false);
         }
+        cb.Checked += Changed;
+        cb.Unchecked += Changed;
 
         return cb;
     }

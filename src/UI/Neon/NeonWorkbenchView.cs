@@ -82,7 +82,7 @@ internal sealed partial class NeonWorkbenchView : Grid
     public event Action? RequestRefreshOnlinePatches;
     public event Action? RequestPreviewOrganizePatches;
     public event Action<string[]>? RequestPreviewPatchInstall;
-    public event Action<bool>? RequestToggleOrphanAutoStop;
+    public Func<bool, bool>? SaveOrphanAutoStop { get; set; }
     public event Action<NeonRelatedPatch>? RequestAcknowledgeModReview;
     public event Action? RequestCheckAllModUpdates;
     public event Action? RequestCancelUpdateCheck;
@@ -140,7 +140,6 @@ internal sealed partial class NeonWorkbenchView : Grid
     string patchesFilterQuery = "";
     string patchesStatusFilter = "all";
     string coopDiffFilter = "all";
-    bool? lastOrphanAutoStopState;
 
     // Cohesive motion generation tokens, jelly-toggle state history & lightweight row-selection map
     int tabAnimGeneration;
@@ -1587,7 +1586,6 @@ internal sealed partial class NeonWorkbenchView : Grid
             neonModPage = 1;
             checkedModFolders.Clear();
             lastCheckedModId = null;
-            lastOrphanAutoStopState = null;
             if (selectedModId != null)
                 FinishInspectorCollapseImmediate(preserveScroll: false);
             lastTrackedGameRoot = snapshot.GameRoot;
@@ -3128,8 +3126,6 @@ internal sealed partial class NeonWorkbenchView : Grid
         NeonMotion.ClearAnimations(secondaryTabHost);
 
         int myTabGen = ++tabAnimGeneration;
-        if (activeTab == "patches" && nextTab != "patches")
-            lastOrphanAutoStopState = null;
         activeTab = nextTab;
         UpdateNavTabStyles(animateIndicator: true);
         if (nextTab == "workbench")

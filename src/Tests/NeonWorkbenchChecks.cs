@@ -1453,23 +1453,20 @@ public partial class MainWindow
         double fastRowHeightBefore = fastRowBorder.ActualHeight;
         Check(fastToggleBtn != null, "列表行可获取独立叶节点 Ray 启停滑块");
         bool slowBadgeEverShown = false;
-        Click(fastToggleBtn!);
-        for (int i = 0; i < 60 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
+        using (var fast = new FastFixtureDisable(this, "Ray"))
         {
-            if (view.TryGetModRowSlowBadge("Ray")?.Visibility == Visibility.Visible)
-                slowBadgeEverShown = true;
-            await Task.Delay(12);
+            Click(fastToggleBtn!);
+            await WaitForToggleAsync("Ray", () =>
+                slowBadgeEverShown |= view.TryGetModRowSlowBadge("Ray")?.Visibility == Visibility.Visible);
         }
         await Idle();
-        Check(!slowBadgeEverShown &&
-              !ModManager.Scan(selectedInstallRoot!).Mods.Single(m => m.Id == "Ray").Enabled &&
-              Math.Abs(fastRowBorder.ActualHeight - fastRowHeightBefore) < 0.8 &&
-              ReferenceEquals(view.TryGetModRowToggleButton("Ray"), fastToggleBtn),
-            "300ms 内快速停用不显示处理中提示、不改变行高，且磁盘切换后滑块实例保留不中断果冻动画");
+        Check(!slowBadgeEverShown, "受控快速停用不显示慢操作徽章");
+        Check(!ModManager.Scan(selectedInstallRoot!).Mods.Single(m => m.Id == "Ray").Enabled, "快速停用后磁盘状态正确");
+        Check(Math.Abs(fastRowBorder.ActualHeight - fastRowHeightBefore) < 0.8, "快速停用不改变行高");
+        Check(ReferenceEquals(view.TryGetModRowToggleButton("Ray"), fastToggleBtn), "快速停用保留同一开关");
 
         Click(fastToggleBtn!);
-        for (int i = 0; i < 60 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
-            await Task.Delay(12);
+        await WaitForToggleAsync("Ray");
         await Idle();
         Check(ModManager.Scan(selectedInstallRoot!).Mods.Single(m => m.Id == "Ray").Enabled,
             "快速恢复启用 Ray 后状态与磁盘一致");
