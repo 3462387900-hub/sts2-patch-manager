@@ -187,8 +187,57 @@ public partial class MainWindow
                     $"manual scan covered quiet with no orphan work; old inventory workflow scans={backend.Scans} dirty={modInventoryDirty} health={HasValidLifecycleReport}");
             }
 
+            async Task CheckUnscopedRootOwner()
+            {
+                string game = CreateGame("UnscopedRootOwner");
+                await Select(game);
+                using var release = new ManualResetEventSlim();
+                var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var holder = Task.Run(() => GameEnvironment.WithLock(game, () =>
+                {
+                    held.TrySetResult();
+                    return release.Wait(TimeSpan.FromSeconds(30));
+                }));
+                try
+                {
+                    await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    Exception? recoveryError = null;
+                    var timer = Stopwatch.StartNew();
+                    try { await NeonRecoverTransactionsAsync(game); }
+                    catch (Exception error) { recoveryError = error; }
+                    Check(!NeonRecoveryBlocked(game) && recoveryError is TimeoutException &&
+                        timer.Elapsed >= TimeSpan.FromSeconds(11.5) && timer.Elapsed < TimeSpan.FromSeconds(15) &&
+                        !release.IsSet && !holder.IsCompleted,
+                        $"same-process unscoped owner: recovery retryable after bounded local wait; elapsedMs={timer.ElapsedMilliseconds} error={recoveryError?.Message} blocked={NeonRecoveryBlocked(game)} warning={NeonRecoveryWarning(game)}");
+
+                    timer.Restart();
+                    bool entered = false, rejected = false;
+                    try { GameEnvironment.WithLock(game, () => entered = true); }
+                    catch (TimeoutException) { rejected = true; }
+                    Check(Dispatcher.CheckAccess() && rejected && !entered && timer.Elapsed < TimeSpan.FromSeconds(1),
+                        $"unscoped Dispatcher promptly rejected while the local owner held the gate; elapsedMs={timer.ElapsedMilliseconds}");
+
+                    var contended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var waiter = Task.Run(() => WithNeonRecoveryIo(game,
+                        () => GameEnvironment.WithLock(game, () => true), () => contended.TrySetResult()));
+                    await contended.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    Check(!waiter.IsCompleted, "scoped worker actually waited behind the unscoped owner");
+                    release.Set();
+                    Check(await waiter.WaitAsync(TimeSpan.FromSeconds(3)),
+                        "scoped worker entered reentrantly after the unscoped owner released");
+                }
+                finally
+                {
+                    release.Set();
+                    await holder.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                await NeonRecoverTransactionsAsync(game);
+                Check(NeonRecoveryChecked(game) && NeonCanWrite(game), "retry established both recovery checks after transient local contention");
+            }
+
             if (probe is null or "--probe-watch-hold") await CheckHeldWatch();
             if (probe is null or "--probe-covered-quiet") await CheckCoveredQuiet();
+            if (probe is null or "--probe-local-recovery-lock") await CheckUnscopedRootOwner();
             if (probe != null) return;
 
             async Task CheckWatcher(bool enabled)
@@ -380,6 +429,14 @@ public partial class MainWindow
                     await Until(() => !busy && modInventoryDirty && lifecycleStatus.Contains("另一个管理器"), "foreign directory lock feedback");
                     Check(started && !HasValidLifecycleReport && !foreign.HasExited,
                         "real external owner gets fail-fast feedback without valid health or delayed write");
+                    Exception? recoveryError = null;
+                    var recoveryTimer = Stopwatch.StartNew();
+                    try { await NeonRecoverTransactionsAsync(foreignRoot); }
+                    catch (Exception error) { recoveryError = error; }
+                    Check(recoveryError?.Message == "另一个管理器正在处理此目录，请稍后重试。" &&
+                        recoveryTimer.Elapsed < TimeSpan.FromSeconds(2) && !NeonRecoveryBlocked(foreignRoot) &&
+                        !HasValidLifecycleReport && !foreign.HasExited,
+                        $"foreign owner rejected recovery promptly without setting a recovery block; elapsedMs={recoveryTimer.ElapsedMilliseconds} error={recoveryError?.Message} blocked={NeonRecoveryBlocked(foreignRoot)}");
                 }
                 finally
                 {
