@@ -9,7 +9,7 @@ public partial class MainWindow
 {
     Func<Task>? neonTestBeforeToggleApply;
     TaskCompletionSource? releaseOnCaptureFailure;
-    bool closingFailedNeonCapture;
+    internal bool NeonOffscreenCheck { get; init; }
 
     internal async Task RunNeonCaptureExitProbeAsync(string parent, bool holdFixture, bool normalExit)
     {
@@ -35,29 +35,41 @@ public partial class MainWindow
         string.Equals(neonFixtureRoot, selectedInstallRoot, StringComparison.OrdinalIgnoreCase) &&
         File.Exists(Path.Combine(neonFixtureRoot, ".spirepatch-fixture"));
 
-    internal async Task DrainFailedNeonFixtureAsync()
+    internal async Task<bool> DrainNeonFixtureBeforeShutdownAsync()
     {
-        if (!IsolatedNeonCapture) return;
+        neonWindowClosing = true;
+        pendingNeonRequest = null;
+        CloseModWatch();
+
         var elapsed = Stopwatch.StartNew();
-        string journal = Path.Combine(neonFixtureDataRoot!, "capture-exit.txt");
-        void Record(string stage) => File.AppendAllText(journal,
+        void Record(string stage) => RecordNeonCaptureExit(
             $"{stage} elapsedMs={elapsed.ElapsedMilliseconds} root={selectedInstallRoot} writing={transactionWriting} " +
-            $"busy={busy} preview={neonPreviewPreparationCancellation != null} zip={localZipOperationCancellation != null}{Environment.NewLine}");
-        closingFailedNeonCapture = true;
+            $"busy={busy} preview={neonPreviewPreparationCancellation != null} zip={localZipOperationCancellation != null}");
         Record("draining");
         releaseOnCaptureFailure?.TrySetResult();
         neonPreviewPreparationCancellation?.Cancel();
         localZipOperationCancellation?.Cancel();
-        while (busy || transactionWriting || neonPreviewPreparationCancellation != null || localZipOperationCancellation != null)
+        while (busy || transactionWriting || activeNeonRequest != null || modInventoryRefreshRunning ||
+            neonPreviewPreparationCancellation != null || localZipOperationCancellation != null)
         {
             if (elapsed.Elapsed >= TimeSpan.FromSeconds(15))
             {
                 Record("fixture retained for recovery");
-                if (IsolatedNeonCapture) Environment.Exit(1);
-                return;
+                return false;
             }
             await Task.Delay(25);
         }
         Record("drained");
+        return true;
+    }
+
+    void RecordNeonCaptureExit(string message)
+    {
+        string journal = Path.Combine(neonFixtureDataRoot ?? AppContext.BaseDirectory, "capture-exit.txt");
+        try { File.AppendAllText(journal, message + Environment.NewLine); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceError($"Cannot record Neon capture exit at {journal}: {message} ({error.Message})");
+        }
     }
 }
