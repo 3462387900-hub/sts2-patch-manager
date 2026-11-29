@@ -437,7 +437,7 @@ public partial class MainWindow
         return list.ToArray();
     }
 
-    internal async Task CaptureNeonWorkbenchAsync(string parent, string output)
+    internal async Task CaptureNeonWorkbenchAsync(string parent, string output, bool busyToggleOnly = false)
     {
         parent = Path.GetFullPath(parent);
         output = Path.GetFullPath(output);
@@ -523,6 +523,88 @@ public partial class MainWindow
         await Idle();
         var view = neonWorkbenchView!;
         var snap = view.CurrentSnapshot!;
+
+        bool ToggleWorkPending() => busy || transactionWriting || modInventoryRefreshRunning ||
+            activeNeonRequest != null || neonRescanPending;
+        string ToggleState() => $"busy={busy} writing={transactionWriting} dirty={modInventoryDirty} " +
+            $"activeNeonRequest={activeNeonRequest} pending={neonRescanPending} toast={AllText(view.ToastRackControl)}";
+
+        async Task SettleToggleWorkAsync()
+        {
+            for (int i = 0; i < 120 && ToggleWorkPending(); i++) await Task.Delay(40);
+            await Idle();
+        }
+
+        Button IntentToggle() => view.TryGetModRowToggleButton("intentgraph2")
+            ?? throw new InvalidOperationException("未找到意图预测图谱的行内开关；" + ToggleState());
+
+        async Task CheckBusySingleToggleAsync(string root)
+        {
+            var folder = modInventory!.Mods.Single(m => m.Id == "intentgraph2").Folder;
+            var files = ModManager.FileSnapshot(folder);
+            string vault = Path.Combine(root, ModManager.StorageName);
+            int slots = Directory.GetDirectories(vault).Length;
+            bool Intact() => Directory.Exists(folder) &&
+                files.OrderBy(pair => pair.Key).SequenceEqual(ModManager.FileSnapshot(folder).OrderBy(pair => pair.Key)) &&
+                slots == Directory.GetDirectories(vault).Length;
+            bool Warned(string cause) => AllText(view.ToastRackControl).Contains(cause) &&
+                AllText(view.ToastRackControl).Contains("完成后请重新点击") &&
+                Descendants<System.Windows.Shapes.Ellipse>(view.ToastRackControl)
+                    .Any(dot => ReferenceEquals(dot.Fill, NeonPalette.ToastWarnDot));
+
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            neonTestBeforeFullScanPublish = _ =>
+            {
+                entered.TrySetResult();
+                return release.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            };
+            var scan = RefreshNeonFullScanAndHealthAsync(includeLifecycle: false);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                view.ClearToasts();
+                Click(IntentToggle());
+                await Idle();
+                Check(busy && neonScanning && Intact(), "扫描期间真实单开关点击，目标目录、指纹和停用槽均未变化");
+                Check(Warned("正在扫描目录"), "真实单开关点击收到扫描忙时琥珀提示和手动重试指引；" + ToggleState());
+            }
+            finally
+            {
+                neonTestBeforeFullScanPublish = null;
+                release.TrySetResult();
+                await scan.WaitAsync(TimeSpan.FromSeconds(12));
+            }
+            await SettleToggleWorkAsync();
+            Check(!ToggleWorkPending() && Intact(), "扫描释放后没有自动补写；" + ToggleState());
+
+            view.ClearToasts();
+            transactionWriting = true;
+            try
+            {
+                Click(IntentToggle());
+                await Idle();
+                Check(Intact() && Warned("正在写入文件"), "写入占位时真实单开关点击保留文件并提示重试；" + ToggleState());
+            }
+            finally { transactionWriting = false; }
+            await SettleToggleWorkAsync();
+            Check(!ToggleWorkPending() && Intact(), "写入占位释放后没有自动补写；" + ToggleState());
+        }
+
+        if (busyToggleOnly)
+        {
+            if (view.WorkbenchMode != "list")
+                Click(Descendants<Button>(view).Single(b => Equals(b.Content, "清单")));
+            view.SearchBoxControl.Text = "敌人意图预测图谱 2";
+            await Idle();
+            await CheckBusySingleToggleAsync(fixture);
+            Click(IntentToggle());
+            await SettleToggleWorkAsync();
+            Check(!ToggleWorkPending() && !view.IsModalOpen &&
+                !ModManager.Scan(fixture).Mods.Single(m => m.Id == "intentgraph2").Enabled,
+                "忙时释放后再次手动点击真实停用；" + ToggleState());
+            return;
+        }
 
         Check(snap.AllRows.Length == 21, $"真实清单读取 21 个普通 MOD（实际 {snap.AllRows.Length}）");
         Check(snap.HardBlockCount == 2, $"真实依赖图检测到 2 类阻断（停用前置 STS2-RitsuLib + 版本差 BaseLib，实际 {snap.HardBlockCount}）");
@@ -1231,6 +1313,7 @@ public partial class MainWindow
         // Direct disable & re-enable on an independent normal MOD (intentgraph2)
         view.SearchBoxControl.Text = "敌人意图预测图谱 2";
         await Idle();
+        await CheckBusySingleToggleAsync(halfFixture);
         var intentRow = view.DeskContentControl.Children.OfType<Border>()
             .Single(b => Equals(b.Tag, "intentgraph2"));
         var intentToggleDisable = Descendants<Button>(intentRow)
