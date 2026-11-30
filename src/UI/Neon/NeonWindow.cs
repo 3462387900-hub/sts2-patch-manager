@@ -1273,6 +1273,7 @@ public partial class MainWindow
         bool includeLifecycle = request.Work.HasFlag(NeonScanWork.Health);
         bool userInitiated = request.Work.HasFlag(NeonScanWork.UserFeedback);
         int epoch = lifecycleEpoch;
+        bool refreshWorkbench = true;
         busy = true;
         if (includeCatalog)
         {
@@ -1324,8 +1325,10 @@ public partial class MainWindow
                     neonWorkbenchView?.ShowToast(recoveryNotice, NeonTone.Amber);
             }
 
-            bool orphanWrite = observeQuiet && quietStamp == scanStamp &&
-                await NeonObserveOrphanPatchesAsync(scanStamp, inventory, readInventory, fixtureBackend);
+            long recoveryRevisionBeforeObservation = neonRecoveryRevision;
+            var (orphanWrite, orphanNotice) = observeQuiet && quietStamp == scanStamp
+                ? await NeonObserveOrphanPatchesAsync(scanStamp, inventory, readInventory, fixtureBackend)
+                : (false, false);
             if (neonWindowClosing || !SameNeonSession(session)) return;
             if (orphanWrite)
             {
@@ -1334,7 +1337,14 @@ public partial class MainWindow
                 scanStamp = NeonCaptureScanStamp(root);
                 inventory = await Task.Run(() => WithNeonRecoveryIo(root, () => ReadNeonQueueInventory(root, fixtureBackend)));
             }
-            if (!readInventory && !orphanWrite) return;
+            if (!readInventory && !orphanWrite)
+            {
+                // A covered observation already has a published inventory. Refresh
+                // only if it surfaced a notice or recovery changed visible state.
+                refreshWorkbench = orphanNotice || modInventoryDirty ||
+                    recoveryRevisionBeforeObservation != neonRecoveryRevision;
+                return;
+            }
             if (!NeonScanStampCurrent(scanStamp)) { NeonRejectStaleScan(scanStamp); return; }
             if (!includeCatalog)
             {
@@ -1444,7 +1454,10 @@ public partial class MainWindow
             neonScanning = false;
             neonScanStageText = null;
             lifecycleScanning = false;
-            try { await RefreshNeonWorkbenchAsync(preserveViewport: true); }
+            try
+            {
+                if (refreshWorkbench) await RefreshNeonWorkbenchAsync(preserveViewport: true);
+            }
             finally { busy = false; NeonSchedulePendingRescan(); }
         }
     }

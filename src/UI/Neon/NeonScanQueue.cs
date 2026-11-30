@@ -91,10 +91,10 @@ public partial class MainWindow
         neonWorkbenchView?.ShowToast(notice, tone);
     }
 
-    async Task<bool> NeonObserveOrphanPatchesAsync(NeonScanStamp stamp, ModInventory inventory,
+    async Task<(bool Wrote, bool Notified)> NeonObserveOrphanPatchesAsync(NeonScanStamp stamp, ModInventory inventory,
         bool recoveryChecked, IModInventoryRefreshBackend? fixtureBackend)
     {
-        if (inventory.Issues.Count != 0) return false;
+        if (inventory.Issues.Count != 0) return default;
         string root = stamp.Root, dataRoot = NeonDataRoot;
         bool Current() => !neonWindowClosing && UiThemes.IsNeon && NeonScanStampCurrent(stamp);
         OrphanPatchCandidate[] candidates;
@@ -110,19 +110,21 @@ public partial class MainWindow
         }
         catch (Exception error) when (error is not (LocalGameRootLockException or ExternalGameRootLockException))
         {
-            if (Current())
-                NeonReportOrphanNotice("孤立补丁自动检查未完成：" + error.Message, NeonTone.Amber);
-            return false;
+            if (!Current()) return default;
+            NeonReportOrphanNotice("孤立补丁自动检查未完成：" + error.Message, NeonTone.Amber);
+            return (false, true);
         }
 
-        if (candidates.Length == 0 || !Current()) return false;
+        if (candidates.Length == 0 || !Current()) return default;
         neonScanStageText = "发现可能失去对应 MOD 的独立修复补丁，等待文件操作结束并再次校验…";
         await Task.Delay((neonFixtureDataRoot != null ? neonTestOrphanDelay : null) ?? TimeSpan.FromMilliseconds(3500));
-        if (!Current()) return false;
+        if (!Current()) return default;
         // A covered quiet normally needs no IO recovery. Only a candidate may open
         // this boundary, and a scan that already recovered must never recover twice.
         if (!recoveryChecked) await NeonRecoverTransactionsAsync(root);
-        if (!Current() || !NeonCanWrite(root) || !OrphanPatchAutoStop.Enabled(dataRoot)) return false;
+        if (!Current()) return default;
+        if (!NeonCanWrite(root)) return (false, true);
+        if (!OrphanPatchAutoStop.Enabled(dataRoot)) return default;
 
         OrphanPatchOutcome? outcome;
         transactionWriting = true;
@@ -145,7 +147,7 @@ public partial class MainWindow
             modFileWatcher.DeferQuietPeriod();
         }
 
-        if (outcome == null || !SameNeonSession(stamp)) return false;
+        if (outcome == null || !SameNeonSession(stamp)) return default;
         bool changed = outcome.Disabled.Length > 0;
         if (changed)
         {
@@ -157,7 +159,7 @@ public partial class MainWindow
         if (outcome.Skipped.Length > 0)
             NeonReportOrphanNotice("部分修复补丁未能自动停用：" + string.Join("；", outcome.Skipped.Take(2)) +
                 "。未改变这些补丁的文件，请退出游戏或检查 MOD 目录后再刷新。", NeonTone.Amber);
-        return changed;
+        return (changed, changed || outcome.Skipped.Length > 0);
     }
 
     void NeonInvalidateOrphanWriteState()
