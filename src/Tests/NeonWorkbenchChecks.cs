@@ -251,7 +251,7 @@ public partial class MainWindow
 
         // Wait for initial watcher events from fixture creation to settle
         await Task.Delay(1100);
-        for (int i = 0; i < 80 && (busy || modInventoryRefreshRunning); i++) await Task.Delay(40);
+        await SettleToggleWorkAsync(attempts: 80);
 
         // Run real ModManager.Scan, GitHub update checks, and Workshop update check (HextechRunes)
         await NeonRecoverTransactionsAsync(root);
@@ -437,6 +437,32 @@ public partial class MainWindow
         return list.ToArray();
     }
 
+    bool ToggleWorkPending(bool includeQueued = true) => busy || transactionWriting || modInventoryRefreshRunning ||
+        activeNeonRequest != null || (includeQueued && neonRescanPending);
+
+    async Task NeonWorkbenchIdleAsync()
+    {
+        if (neonSnapshotPump is { } pending) await pending;
+        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+        UpdateLayout();
+    }
+
+    async Task SettleToggleWorkAsync(int attempts = 120, int delayMs = 40,
+        Func<bool>? alsoPending = null, bool includeQueued = true)
+    {
+        bool Pending() => ToggleWorkPending(includeQueued) || alsoPending?.Invoke() == true;
+        for (int i = 0; i < attempts; i++)
+        {
+            if (!Pending())
+            {
+                await NeonWorkbenchIdleAsync();
+                if (!Pending()) return;
+            }
+            await Task.Delay(delayMs);
+        }
+        await NeonWorkbenchIdleAsync();
+    }
+
     internal async Task CaptureNeonWorkbenchAsync(string parent, string output, bool busyToggleOnly = false)
     {
         parent = Path.GetFullPath(parent);
@@ -451,12 +477,7 @@ public partial class MainWindow
             File.WriteAllLines(Path.Combine(output, "工作台验证报告.txt"), checks);
         }
 
-        async Task Idle()
-        {
-            if (neonSnapshotPump is { } pending) await pending;
-            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-            UpdateLayout();
-        }
+        Task Idle() => NeonWorkbenchIdleAsync();
 
         static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
         {
@@ -524,16 +545,8 @@ public partial class MainWindow
         var view = neonWorkbenchView!;
         var snap = view.CurrentSnapshot!;
 
-        bool ToggleWorkPending() => busy || transactionWriting || modInventoryRefreshRunning ||
-            activeNeonRequest != null || neonRescanPending;
         string ToggleState() => $"busy={busy} writing={transactionWriting} dirty={modInventoryDirty} " +
             $"activeNeonRequest={activeNeonRequest} pending={neonRescanPending} toast={AllText(view.ToastRackControl)}";
-
-        async Task SettleToggleWorkAsync()
-        {
-            for (int i = 0; i < 120 && ToggleWorkPending(); i++) await Task.Delay(40);
-            await Idle();
-        }
 
         Button IntentToggle() => view.TryGetModRowToggleButton("intentgraph2")
             ?? throw new InvalidOperationException("未找到意图预测图谱的行内开关；" + ToggleState());
@@ -676,15 +689,14 @@ public partial class MainWindow
             // Simulate offline tamper in the disabled slot (Scan succeeds since manifest is intact; real Preview SHA-256 check must catch it!)
             File.AppendAllText(ritsuDllInSlot, " TAMPER");
             await Task.Delay(250);
-            for (int i = 0; i < 60 && (busy || modInventoryRefreshRunning); i++) await Task.Delay(40);
+            await SettleToggleWorkAsync(attempts: 60);
             await RefreshModsAsync();
             await Idle();
 
             var restoreBtnTamper = Descendants<Button>(view.InspectorBodyControl)
                 .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("恢复启用 STS2-RitsuLib"));
             Click(restoreBtnTamper);
-            for (int i = 0; i < 80 && (busy || transactionWriting); i++) await Task.Delay(30);
-            await Idle();
+            await SettleToggleWorkAsync(attempts: 80, delayMs: 30);
 
             Check(!view.IsModalOpen, "直启停样板不弹出重型事务弹窗");
             Check(!ModManager.Scan(fixture).Mods.Single(m => m.Id == "STS2-RitsuLib").Enabled,
@@ -699,7 +711,7 @@ public partial class MainWindow
         {
             File.WriteAllBytes(ritsuDllInSlot, originalDllBytes);
             await Task.Delay(250);
-            for (int i = 0; i < 60 && (busy || modInventoryRefreshRunning); i++) await Task.Delay(40);
+            await SettleToggleWorkAsync(attempts: 60);
             await RefreshModsAsync();
             await Idle();
         }
@@ -777,9 +789,7 @@ public partial class MainWindow
                 enc.Save(fs);
             }
 
-            for (int i = 0; i < 160 && (busy || transactionWriting || modInventoryRefreshRunning); i++)
-                await Task.Delay(40);
-            await Idle();
+            await SettleToggleWorkAsync(attempts: 160);
         }
         finally
         {
@@ -874,8 +884,7 @@ public partial class MainWindow
         var retireBtn = Descendants<Button>(view.InspectorBodyControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("预览安全退役 LargeHealDisplayFix"));
         Click(retireBtn);
-        for (int i = 0; i < 100 && (!view.IsModalOpen || busy); i++) await Task.Delay(30);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 100, delayMs: 30, alsoPending: () => !view.IsModalOpen);
         Check(view.IsModalOpen && retirePreview != null,
             "补丁退役通过正式 PatchLifecycle.PreviewRetire 生成可逆退役预览");
         var techToggleBtn = Descendants<Button>(view.ModalBackdropControl)
@@ -1004,8 +1013,7 @@ public partial class MainWindow
         var orgBtn = Descendants<Button>(view.SecondaryTabHostControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("整理散落独立补丁 (1)"));
         Click(orgBtn);
-        for (int i = 0; i < 100 && (!view.IsModalOpen || busy); i++) await Task.Delay(30);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 100, delayMs: 30, alsoPending: () => !view.IsModalOpen);
         Check(view.IsModalOpen, "点击「整理散落独立补丁」通过真实 PatchOrganizer.Preview 弹出预览弹窗");
         Click(Descendants<Button>(view.ModalBackdropControl).Single(b => Equals(b.Content, "取消")));
         await Idle();
@@ -1029,11 +1037,9 @@ public partial class MainWindow
         orgBtn = Descendants<Button>(view.SecondaryTabHostControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("整理散落独立补丁 (1)"));
         Click(orgBtn);
-        for (int i = 0; i < 100 && (!view.IsModalOpen || busy); i++) await Task.Delay(30);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 100, delayMs: 30, alsoPending: () => !view.IsModalOpen);
         Click(Descendants<Button>(view.ModalBackdropControl).Single(b => (b.Content?.ToString() ?? "").Contains("确认整理这 1 项")));
-        for (int i = 0; i < 160 && (busy || transactionWriting || view.IsModalOpen || modInventoryRefreshRunning); i++) await Task.Delay(50);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 160, delayMs: 50, alsoPending: () => view.IsModalOpen);
         Check(Directory.Exists(Path.Combine(fixture, "mods", "_SpirePatch_Fixes", "NymphKazdelRewardFix")) &&
               !Directory.Exists(Path.Combine(fixture, "mods", "NymphKazdelRewardFix")),
             "确认整理后通过正式 PatchOrganizer.Apply 将散落独立补丁原子移入 mods/_SpirePatch_Fixes 并迁移历史回滚记录");
@@ -1127,8 +1133,7 @@ public partial class MainWindow
         await NeonPreviewLocalZipImportAsync(goodZip);
         await Idle();
         Click(Descendants<Button>(view.ModalBackdropControl).Single(b => (b.Content?.ToString() ?? "").Contains("确认导入")));
-        for (int i = 0; i < 160 && (busy || transactionWriting || view.IsModalOpen || modInventoryRefreshRunning); i++) await Task.Delay(50);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 160, delayMs: 50, alsoPending: () => view.IsModalOpen);
         Check(Directory.Exists(Path.Combine(fixture, "mods", "RemiliaFixture")),
             "确认导入后通过正式 LocalModZipApplyWorkflowService 将合规 ZIP 事务安装到 mods/");
         Check(ModEnvironmentSnapshots.List(fixture, NeonDataRoot).Length == snapsBeforeZip + 1,
@@ -1138,9 +1143,10 @@ public partial class MainWindow
         // STEP 9: Co-op Page (联机) — Honest Scope, Diff Table, Export & Selectable Preview
         // --------------------------------------------------------------------
         await Task.Delay(350);
-        for (int i = 0; i < 80 && (busy || transactionWriting || modInventoryRefreshRunning); i++) await Task.Delay(40);
+        await SettleToggleWorkAsync();
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
-        await Idle();
+        await SettleToggleWorkAsync();
+        Check(!ToggleWorkPending(), "导入联机夹具前已完成扫描和 Watch；" + ToggleState());
         // Reload fixture peer snapshot after ZIP import cleared coop state
         string peerPath = WriteFixtureCoopPeerSnapshot(NeonDataRoot, report!, modInventory!);
         await NeonLoadCoopPeerPathAsync(peerPath, "队友「阿哲」（示例快照）");
@@ -1148,14 +1154,14 @@ public partial class MainWindow
         view.ClearToasts();
         view.SwitchTab("coop");
         await Idle();
-        Check(view.ActiveTab == "coop", "成功切换到「联机」页面");
+        Check(view.ActiveTab == "coop", "成功切换到「联机」页面；" + ToggleState());
 
         string coopText = AllText(view.SecondaryTabHostControl);
         Check(coopText.Contains("联机补丁核对") && coopText.Contains("核对边界声明") &&
               coopText.Contains("队友「阿哲」") && coopText.Contains("本机多出"),
-            "联机页呈现真实边界声明、双机快照卡片与差异对照表（含可勾选与不可勾选行）");
+            "联机页呈现真实边界声明、双机快照卡片与差异对照表（含可勾选与不可勾选行）；" + ToggleState());
         Check(coopText.Contains(Path.GetFileName(fixture)),
-            "联机页本机目录使用中间省略并保留末尾游戏目录名");
+            "联机页本机目录使用中间省略并保留末尾游戏目录名；" + ToggleState());
 
         await ShotAtScaleAsync("17-wpf-coop-100", 1.0, 1280, 850);
         await ShotAtScaleAsync("18-wpf-coop-125", 1.25, 1280, 850);
@@ -1163,24 +1169,23 @@ public partial class MainWindow
         // Verify selecting a selectable row updates "预览一键处理 (1)" button cleanly (default unchecked!)
         var previewCoopBtn = Descendants<Button>(view.SecondaryTabHostControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("预览一键处理"));
-        Check(!previewCoopBtn.IsEnabled, "联机差异表默认不勾选任何项，一键处理按钮初始禁用");
+        Check(!previewCoopBtn.IsEnabled, "联机差异表默认不勾选任何项，一键处理按钮初始禁用；" + ToggleState());
         var coopCbs = Descendants<CheckBox>(view.SecondaryTabHostControl).ToArray();
-        Check(coopCbs.Length >= 1, $"联机差异表识别出 {coopCbs.Length} 项可勾选处理差异");
+        Check(coopCbs.Length >= 1, $"联机差异表识别出 {coopCbs.Length} 项可勾选处理差异；" + ToggleState());
         coopCbs[0].IsChecked = true;
         await Idle();
         previewCoopBtn = Descendants<Button>(view.SecondaryTabHostControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("预览一键处理 (1)"));
-        Check(previewCoopBtn.IsEnabled, "勾选可处理差异后「预览一键处理 (1)」变为可用");
+        Check(previewCoopBtn.IsEnabled, "勾选可处理差异后「预览一键处理 (1)」变为可用；" + ToggleState());
 
         // Test live export manifest modal (real FreshReportAsync -> schema 2 JSON)
         var exportBtn = Descendants<Button>(view.SecondaryTabHostControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("导出我的清单"));
         Click(exportBtn);
-        for (int i = 0; i < 120 && (!view.IsModalOpen || busy); i++) await Task.Delay(40);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 120, delayMs: 40, alsoPending: () => !view.IsModalOpen);
         var exportBoxes = Descendants<TextBox>(view.ModalBackdropControl).ToArray();
         Check(view.IsModalOpen && exportBoxes.Any(t => t.Text.Contains("\"schema\": 2") && t.Text.Contains("\"presenceEvidenceVersion\": 1")),
-            "点击「导出我的清单」通过实时扫描生成 schema 2 联机 JSON 清单");
+            "点击「导出我的清单」通过实时扫描生成 schema 2 联机 JSON 清单；" + ToggleState());
         Click(Descendants<Button>(view.ModalBackdropControl).Single(b => Equals(b.Content, "关闭")));
         await Idle();
 
@@ -1212,8 +1217,7 @@ public partial class MainWindow
             .Single(t => (AutomationProperties.GetName(t) ?? "").Contains("快照备注"));
         purposeBox.Text = "验收测试手动快照";
         Click(Descendants<Button>(view.ModalBackdropControl).Single(b => Equals(b.Content, "创建快照")));
-        for (int i = 0; i < 160 && (busy || transactionWriting || view.IsModalOpen); i++) await Task.Delay(40);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 160, delayMs: 40, alsoPending: () => view.IsModalOpen);
         Check(ModEnvironmentSnapshots.List(fixture, NeonDataRoot).Length == snapCountBefore + 1,
             "确认创建后通过正式 ModEnvironmentSnapshots.Create 生成真实完整环境快照");
 
@@ -1221,8 +1225,7 @@ public partial class MainWindow
         var previewRestoreBtn = Descendants<Button>(view.SecondaryTabHostControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("预览差异并恢复 初始隔离环境自动保护"));
         Click(previewRestoreBtn);
-        for (int i = 0; i < 120 && (!view.IsModalOpen || busy); i++) await Task.Delay(40);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 120, delayMs: 40, alsoPending: () => !view.IsModalOpen);
         string restoreModalText = AllText(view.ModalBackdropControl);
         Check(view.IsModalOpen && restoreModalText.Contains("恢复前自动保护") && restoreModalText.Contains("当前移除"),
             "点击「预览差异并恢复」通过正式 ModEnvironmentSnapshots.PreviewRestore 展示真实文件差异与自动保护承诺");
@@ -1237,8 +1240,7 @@ public partial class MainWindow
         Click(delSnapBtn);
         await Idle();
         Click(Descendants<Button>(view.ModalBackdropControl).Single(b => Equals(b.Content, "确认删除此快照")));
-        for (int i = 0; i < 120 && (busy || transactionWriting || view.IsModalOpen); i++) await Task.Delay(40);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 120, delayMs: 40, alsoPending: () => view.IsModalOpen);
         Check(ModEnvironmentSnapshots.List(fixture, NeonDataRoot).Length == snapCountBefore,
             "删除快照通过正式 ModEnvironmentSnapshots.Delete 完成并同步刷新快照计数");
 
@@ -1262,8 +1264,8 @@ public partial class MainWindow
             var halfRestoreBtn = Descendants<Button>(view.InspectorBodyControl)
                 .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("恢复启用 STS2-RitsuLib"));
             Click(halfRestoreBtn);
-            for (int i = 0; i < 120 && (busy || transactionWriting); i++) await Task.Delay(40);
-            await Idle();
+            // STEP 11 deliberately parks quiet until the inline retry.
+            await SettleToggleWorkAsync(includeQueued: false);
         }
         finally
         {
@@ -1388,8 +1390,7 @@ public partial class MainWindow
         var batchDisableBtn = Descendants<Button>(view.BatchDockControl)
             .Single(b => (b.Content?.ToString() ?? "") == "批量停用");
         Click(batchDisableBtn);
-        for (int i = 0; i < 120 && (!view.IsModalOpen || busy); i++) await Task.Delay(40);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 120, delayMs: 40, alsoPending: () => !view.IsModalOpen);
 
         string batchModalText = AllText(view.ModalBackdropControl);
         Check(view.IsModalOpen && batchModalText.Contains("批量停用") && batchModalText.Contains("查看路径与校验细节"),
@@ -1400,13 +1401,11 @@ public partial class MainWindow
             .Single(b => (b.Content?.ToString() ?? "").Contains("确认批量停用"));
         async Task ReopenBatchAsync()
         {
-            for (int i = 0; i < 120 && (ToggleWorkPending() || modInventoryDirty); i++) await Task.Delay(40);
-            await Idle();
+            await SettleToggleWorkAsync(alsoPending: () => modInventoryDirty);
             Check(!ToggleWorkPending() && !modInventoryDirty && !view.IsModalOpen,
                 "重新打开批量停用前，同根扫描与 Watch 已结束；" + ToggleState());
             Click(Descendants<Button>(view.BatchDockControl).Single(b => Equals(b.Content, "批量停用")));
-            for (int i = 0; i < 120 && (!view.IsModalOpen || busy); i++) await Task.Delay(40);
-            await Idle();
+            await SettleToggleWorkAsync(attempts: 120, delayMs: 40, alsoPending: () => !view.IsModalOpen);
             Check(view.IsModalOpen && !busy && ConfirmBatch() is { IsVisible: true, IsEnabled: true },
                 "重新打开的是可确认的批量停用预览；" + ToggleState());
         }
@@ -1460,8 +1459,7 @@ public partial class MainWindow
         Check(BatchFilesIntact(), "写入占位解除后未自动执行待办");
         await ReopenBatchAsync();
         Click(ConfirmBatch());
-        for (int i = 0; i < 160 && (busy || transactionWriting || view.IsModalOpen || modInventoryRefreshRunning); i++) await Task.Delay(50);
-        await Idle();
+        await SettleToggleWorkAsync(attempts: 160, delayMs: 50, alsoPending: () => view.IsModalOpen);
 
         var postBatchMods = await Task.Run(() => ModManager.Scan(halfFixture).Mods);
         Check(!postBatchMods.Single(m => m.Id == "intentgraph2").Enabled &&
@@ -1557,7 +1555,7 @@ public partial class MainWindow
             "扫描进行中再次点击扫描给出明确 Toast 反馈而非静默无响应");
         await ShotAtScaleAsync("25-wpf-scanning-feedback-100", 1.0, 1280, 850);
 
-        for (int i = 0; i < 120 && (busy || neonScanning || modInventoryRefreshRunning); i++) await Task.Delay(40);
+        await SettleToggleWorkAsync(alsoPending: () => neonScanning);
         neonTestScanDelayMs = 0;
         await Task.Delay(260);
         await Idle();
