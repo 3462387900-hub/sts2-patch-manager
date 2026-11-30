@@ -30,7 +30,9 @@ public static class AutoUpdateChecks
  public static async Task RunAsync(string output)
  {
   Directory.CreateDirectory(Path.GetDirectoryName(output)!);var lines=new List<string>();void Check(bool ok,string message){if(!ok)throw new InvalidOperationException(message);lines.Add("PASS "+message);File.WriteAllLines(output,lines);}
-  string parent=Path.Combine(Path.GetDirectoryName(output)!,"自动更新隔离 "+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(parent);
+  // The worker starts PowerShell with its job as the current directory, which
+  // must fit the Win32 limit even when the report is nested under a packaging case.
+  string parent=Path.Combine(Path.GetDirectoryName(output)!,"更新 "+Path.GetRandomFileName());Directory.CreateDirectory(parent);
   var package=Package(parent);string root=Fixture(parent);var original=Snapshot(root);
   var plan=await ManagerAutoUpdate.PrepareAsync(package.Release,package.Zip,root,fixture:true);Check(Same(root,original),"preparation verifies and extracts without changing application files");
   Check(File.Exists(Path.Combine(plan.Job,"恢复上一版.cmd")),"recovery command accompanies the verified update plan");
