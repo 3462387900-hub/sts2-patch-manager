@@ -59,11 +59,15 @@ internal sealed class GameEnvironmentSessionService
         {
             DirectoryChanging?.Invoke(this, new(previous, root));
             CurrentRoot = root;
-            DirectoryChanged?.Invoke(this, new(previous, root));
+            // MonitoringFailed can degrade to manual scans. Always reset subscribers
+            // to the new selection, even if starting monitoring throws.
+            try { fileWatcher.Start(root); }
+            finally { DirectoryChanged?.Invoke(this, new(previous, root)); }
         }
-
-        // Start is idempotent for the current root and replaces watchers for a new root.
-        fileWatcher.Start(root);
+        else
+        {
+            fileWatcher.Start(root);
+        }
 
         string? preferenceError = null;
         if (remember)

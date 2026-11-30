@@ -40,9 +40,9 @@ public partial class MainWindow
     pendingNeonRequest=null;
     neonWorkbenchView?.ResetDirectoryVisuals(null);
     neonRecoveryStates.Remove(e.CurrentRoot);
-    watchedGameRoot=e.CurrentRoot;
+    watchedGameRoot=modFileWatcher.CurrentRoot;
     if(!UiThemes.IsNeon&&modInventoryRefreshRunning)pendingModInventoryRefreshRoot=e.CurrentRoot;
-    modInventoryDirty=UiThemes.IsNeon;modWatchOverflow=false;modWatchTreeChanged=false;modChangeVersion=0;
+    modInventoryDirty=UiThemes.IsNeon;modWatchOverflow=false;modWatchTreeChanged=false;modChangeVersion=modFileWatcher.ChangeVersion;
     modInventoryCleanVersion=0;
     report=null;states=[];ClearCoop();demo=false;ClearSelection();installPreview=null;lastInstallResult=null;
     modInventory=null;modTogglePreview=null;orphanPatchNotice=null;
@@ -55,7 +55,7 @@ public partial class MainWindow
  void UseGameRoot(string path)
  {
   var result=EnvironmentSession.SelectRoot(path,rememberEnvironment);
-  watchedGameRoot=result.Root;
+  watchedGameRoot=modFileWatcher.CurrentRoot;
   if(result.PreferenceError is not null)
    toast.Text="目录已选择，但未能记住路径："+result.PreferenceError;
   folderLabel.Text=result.Root;UpdateGlobalControls();
