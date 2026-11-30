@@ -350,6 +350,24 @@ public partial class MainWindow
                         neonTestBeforePreviewGameCheck = null;
                     }
                 }
+                var checkedGame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                neonTestBeforePreviewGameCheck = () => { checkedGame.TrySetResult(); return resume.Task; };
+                var oldPreview = NeonPreviewToggleModAsync(original);
+                try
+                {
+                    await checkedGame.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    await Select(b);
+                    await Select(a);
+                    resume.SetResult();
+                    await oldPreview.WaitAsync(TimeSpan.FromSeconds(10));
+                    Check(!view.IsModalOpen && !busy, "preview from the first A session was discarded after A -> B -> A");
+                }
+                finally
+                {
+                    resume.TrySetResult();
+                    neonTestBeforePreviewGameCheck = null;
+                }
             }
 
             if (probe is null or "--probe-single-track") await CheckSingleTrack(write: false);

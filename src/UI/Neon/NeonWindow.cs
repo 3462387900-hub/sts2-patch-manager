@@ -1455,8 +1455,11 @@ public partial class MainWindow
         if (NeonRejectBusyToggle("重新打开此 MOD 的启停预览")) return;
 
         string root = selectedInstallRoot;
+        var session = NeonCaptureScanStamp(root);
         bool running = await CheckGameRunningOffUiAsync(root,
             neonFixtureDataRoot != null ? neonTestBeforePreviewGameCheck : null);
+        if (NeonRejectBusyToggle("重新打开此 MOD 的启停预览") || !SameNeonSession(session) ||
+            neonWindowClosing || modInventory == null || neonWorkbenchView == null) return;
         var current = modInventory.Mods.FirstOrDefault(m =>
             m.Folder.Equals(snapshotMod.Folder, StringComparison.OrdinalIgnoreCase) &&
             m.Manifest.Equals(snapshotMod.Manifest, StringComparison.OrdinalIgnoreCase));
