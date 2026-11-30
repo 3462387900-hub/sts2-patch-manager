@@ -1,4 +1,5 @@
-param([string]$OutputRoot = '', [switch]$BuildOnly, [string]$Bundle = '', [string]$Fixture = '', [string]$InformationalVersion = '')
+﻿param([string]$OutputRoot = '', [switch]$BuildOnly, [string]$Bundle = '', [string]$Fixture = '', [string]$InformationalVersion = '')
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 if (!$BuildOnly -and (!$Bundle -or !$Fixture)) { throw '正式打包必须提供 -Bundle 和 -Fixture 运行完整隔离集成测试；仅构建检查请指定 -BuildOnly（不会生成发布 ZIP）。' }
 $ErrorActionPreference = 'Stop'
 $sourceRoot = Split-Path -Parent $PSScriptRoot
@@ -19,58 +20,73 @@ dotnet publish (Join-Path $sourceRoot 'SpirePatch.csproj') -c Release -r win-x64
 if ($LASTEXITCODE -ne 0) { throw '发布构建失败。' }
 $testRoot = Join-Path $runRoot '验证记录'
 New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
-foreach ($mode in @('safety-self-test','self-test','recommendation-self-test','online-self-test','github-mod-install-self-test','github-mod-discovery-self-test','github-network-self-test', 'supply-station-self-test', 'supply-station-manifest-self-test','supply-station-content-self-test','workshop-mod-install-self-test','workshop-mod-update-self-test','update-self-test','auto-update-self-test','coop-self-test','coop-actions-self-test','catalog-v3-self-test','patch-organizer-self-test','patch-lifecycle-self-test','workspace-integration-self-test','manager-update-cleanup-self-test','workshop-zip-self-test','neon-p1-self-test','neon-p2-self-test','neon-perf-self-test')) {
-    $result = Join-Path $testRoot ($mode + '.txt')
-    $process = Start-Process -FilePath (Join-Path $appFolder 'SpirePatch.exe') -ArgumentList @('--' + $mode, ('"' + $result + '"')) -WindowStyle Hidden -Wait -PassThru
-    if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $result)) {
-        $errorFile = Join-Path $appFolder 'startup-error.txt'
-        if (Test-Path -LiteralPath $result) { Get-Content -LiteralPath $result | Write-Output }
-        if (Test-Path -LiteralPath $errorFile) { Get-Content -LiteralPath $errorFile | Write-Output }
-        throw ('验证失败：' + $mode)
+$app = Join-Path $appFolder 'SpirePatch.exe'
+$startupError = Join-Path $appFolder 'startup-error.txt'
+
+function Invoke-PackagingCheck([string]$Mode, [string[]]$Paths, [string]$Proof) {
+    $caseRoot = Join-Path $testRoot $Mode
+    $temp = Join-Path $caseRoot 'temp'
+    [IO.Directory]::CreateDirectory($temp) | Out-Null
+    $previousTemp = $env:TEMP
+    $previousTmp = $env:TMP
+    $previousTmpDir = $env:TMPDIR
+    try {
+        $env:TEMP = $temp
+        $env:TMP = $temp
+        $env:TMPDIR = $temp
+        # Start-Process joins ArgumentList; quote each absolute path explicitly.
+        # Double trailing backslashes before a closing quote on Windows.
+        $arguments = @('--' + $Mode) + @($Paths | ForEach-Object { '"' + ($_ -replace '(\\+)$', '$1$1') + '"' })
+        $process = Start-Process -FilePath $app -ArgumentList $arguments -WorkingDirectory $caseRoot -WindowStyle Hidden -Wait -PassThru
+        $proofExists = Test-Path -LiteralPath $Proof -PathType Leaf
+        if ($process.ExitCode -ne 0 -or !$proofExists -or
+            (Select-String -LiteralPath $Proof -Pattern '^FAIL\b' -Quiet)) {
+            if ($proofExists) { Get-Content -LiteralPath $Proof -Encoding UTF8 | Write-Output }
+            if (Test-Path -LiteralPath $startupError) { Get-Content -LiteralPath $startupError -Encoding UTF8 | Write-Output }
+            throw ("验证失败：--{0}（退出码 {1}）" -f $Mode, $process.ExitCode)
+        }
+        Write-Output ('PASS --' + $Mode)
     }
-    Write-Output ('PASS --' + $mode)
+    finally {
+        $env:TEMP = $previousTemp
+        $env:TMP = $previousTmp
+        $env:TMPDIR = $previousTmpDir
+    }
 }
-# Verify the real WPF navigation and row actions against isolated mock game folders.
-$uiFixtures = Join-Path $testRoot 'ui-fixtures'
-$uiOutput = Join-Path $testRoot 'ui-capture'
-New-Item -ItemType Directory -Path $uiFixtures, $uiOutput -Force | Out-Null
-$uiProcess = Start-Process -FilePath (Join-Path $appFolder 'SpirePatch.exe') -ArgumentList @('--capture-workspace', ('"' + $uiFixtures + '"'), ('"' + $uiOutput + '"')) -WindowStyle Hidden -Wait -PassThru
-$uiProof = Join-Path $uiOutput '四项功能界面验证.txt'
-if ($uiProcess.ExitCode -ne 0 -or !(Test-Path -LiteralPath $uiProof)) {
-    if (Test-Path -LiteralPath $uiProof) { Get-Content -LiteralPath $uiProof | Write-Output }
-    $errorFile = Join-Path $appFolder 'startup-error.txt'
-    if (Test-Path -LiteralPath $errorFile) { Get-Content -LiteralPath $errorFile | Write-Output }
-    throw 'WPF 界面回归验证失败。'
+
+function Invoke-PackagingCapture([string]$Mode, [string]$FixtureName, [string]$OutputName, [string]$ProofName) {
+    $fixtures = Join-Path $testRoot $FixtureName
+    $output = Join-Path $testRoot $OutputName
+    New-Item -ItemType Directory -Path $fixtures, $output -Force | Out-Null
+    Invoke-PackagingCheck $Mode @($fixtures, $output) (Join-Path $output $ProofName)
 }
-Write-Output 'PASS --capture-workspace'
-$neonWbFixtures = Join-Path $testRoot 'neon-workbench-fixtures'
-$neonWbOutput = Join-Path $testRoot 'neon-workbench-capture'
-New-Item -ItemType Directory -Path $neonWbFixtures, $neonWbOutput -Force | Out-Null
-$neonWbProcess = Start-Process -FilePath (Join-Path $appFolder 'SpirePatch.exe') -ArgumentList @('--capture-neon-workbench', ('"' + $neonWbFixtures + '"'), ('"' + $neonWbOutput + '"')) -WindowStyle Hidden -Wait -PassThru
-$neonWbProof = Join-Path $neonWbOutput '工作台验证报告.txt'
-if ($neonWbProcess.ExitCode -ne 0 -or !(Test-Path -LiteralPath $neonWbProof)) {
-    if (Test-Path -LiteralPath $neonWbProof) { Get-Content -LiteralPath $neonWbProof | Write-Output }
-    $errorFile = Join-Path $appFolder 'startup-error.txt'
-    if (Test-Path -LiteralPath $errorFile) { Get-Content -LiteralPath $errorFile | Write-Output }
-    throw 'Neon 工作台界面回归验证失败。'
+
+foreach ($mode in @('safety-self-test','self-test','recommendation-self-test','online-self-test','github-mod-install-self-test','github-mod-discovery-self-test','github-network-self-test', 'supply-station-self-test', 'supply-station-manifest-self-test','supply-station-content-self-test','workshop-mod-install-self-test','workshop-mod-update-self-test','update-self-test','auto-update-self-test','coop-self-test','coop-actions-self-test','catalog-v3-self-test','patch-organizer-self-test','patch-lifecycle-self-test','workspace-integration-self-test','manager-update-cleanup-self-test','workshop-zip-self-test','neon-session-scan-self-test','neon-p1-self-test','neon-p2-self-test','neon-perf-self-test')) {
+    $result = Join-Path $testRoot ($mode + '.txt')
+    Invoke-PackagingCheck $mode @($result) $result
 }
-Write-Output 'PASS --capture-neon-workbench'
-$neonMoFixtures = Join-Path $testRoot 'neon-motion-fixtures'
-$neonMoOutput = Join-Path $testRoot 'neon-motion-capture'
-New-Item -ItemType Directory -Path $neonMoFixtures, $neonMoOutput -Force | Out-Null
-$neonMoProcess = Start-Process -FilePath (Join-Path $appFolder 'SpirePatch.exe') -ArgumentList @('--capture-neon-motion', ('"' + $neonMoFixtures + '"'), ('"' + $neonMoOutput + '"')) -WindowStyle Hidden -Wait -PassThru
-$neonMoProof = Join-Path $neonMoOutput '动效验收报告.txt'
-if ($neonMoProcess.ExitCode -ne 0 -or !(Test-Path -LiteralPath $neonMoProof)) {
-    if (Test-Path -LiteralPath $neonMoProof) { Get-Content -LiteralPath $neonMoProof | Write-Output }
-    $errorFile = Join-Path $appFolder 'startup-error.txt'
-    if (Test-Path -LiteralPath $errorFile) { Get-Content -LiteralPath $errorFile | Write-Output }
-    throw 'Neon 动效回归验证失败。'
+# Verify real WPF navigation and row actions against isolated mock game folders.
+Invoke-PackagingCapture 'capture-workspace' 'ui-fixtures' 'ui-capture' '四项功能界面验证.txt'
+Invoke-PackagingCapture 'capture-neon-workbench' 'neon-workbench-fixtures' 'neon-workbench-capture' '工作台验证报告.txt'
+Invoke-PackagingCapture 'capture-neon-motion' 'neon-motion-fixtures' 'neon-motion-capture' '动效验收报告.txt'
+Invoke-PackagingCapture 'capture-neon-toggle-repro' 'neon-toggle-fixtures' 'neon-toggle-capture' '复测验收报告.txt'
+
+# The exceptional exit probes intentionally write startup-error.txt next to
+# the binary. Keep their executable, diagnostics and fixtures outside the app.
+$exitBin = Join-Path $testRoot 'exit-probe-bin'
+Copy-Item -LiteralPath $appFolder -Destination $exitBin -Recurse
+& (Join-Path $PSScriptRoot 'Test-NeonCaptureExit.ps1') -Dll (Join-Path $exitBin 'SpirePatch.dll') -EvidenceRoot (Join-Path $testRoot 'exit-probes')
+Write-Output 'PASS Test-NeonCaptureExit.ps1 (normal / drain / hold)'
+
+if (!$BuildOnly) {
+    $integrationResult = Join-Path $testRoot 'integration-check.txt'
+    Invoke-PackagingCheck 'integration-check' @([IO.Path]::GetFullPath($Bundle), [IO.Path]::GetFullPath($Fixture), $integrationResult) $integrationResult
 }
-Write-Output 'PASS --capture-neon-motion'
+if (Test-Path -LiteralPath $startupError) { throw '构建目录包含 startup-error.txt，发布门禁失败。' }
+$residual = @(Get-Process -Name SpirePatch -ErrorAction SilentlyContinue).Count
+if ($residual -ne 0) { throw "验证结束后仍有 $residual 个 SpirePatch 进程。" }
+Write-Output 'PASS appFolder has no startup-error.txt; residual SpirePatch=0'
 if ($BuildOnly) { Write-Output ('构建与检查完成，未生成发布包：' + $runRoot); return }
-$integrationResult = Join-Path $testRoot 'integration-check.txt'
-$process = Start-Process -FilePath (Join-Path $appFolder 'SpirePatch.exe') -ArgumentList @('--integration-check', ('"' + [IO.Path]::GetFullPath($Bundle) + '"'), ('"' + [IO.Path]::GetFullPath($Fixture) + '"'), ('"' + $integrationResult + '"')) -WindowStyle Hidden -Wait -PassThru
-if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $integrationResult)) { throw '完整隔离集成测试失败，不生成发布 ZIP。' }
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'README.md') -Destination (Join-Path $appFolder '使用说明.md')
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'docs/发布指南.md') -Destination (Join-Path $appFolder '发布指南.md')
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'docs/补丁发布指南.md') -Destination (Join-Path $appFolder '补丁发布指南.md')
