@@ -15,11 +15,10 @@ $infoMatch = [regex]::Match($InformationalVersion, '^(?<base>(?:0|[1-9][0-9]*)\.
 if (!$infoMatch.Success -or $infoMatch.Groups['base'].Value -cne $version) { throw '程序集 InformationalVersion 必须是项目基础版本，或该基础版本加 -beta.N。' }
 $runRoot = Join-Path $OutputRoot ('发布-' + $version + '-' + [Guid]::NewGuid().ToString('N'))
 $appFolder = Join-Path $runRoot ('尖塔修补站-v' + $version)
-New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
-dotnet publish (Join-Path $sourceRoot 'SpirePatch.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None "-p:InformationalVersion=$InformationalVersion" -o $appFolder
-if ($LASTEXITCODE -ne 0) { throw '发布构建失败。' }
 $testRoot = Join-Path $runRoot '验证记录'
 New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
+dotnet publish (Join-Path $sourceRoot 'SpirePatch.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None "-p:InformationalVersion=$InformationalVersion" --artifacts-path (Join-Path $testRoot 'publish-build') -o $appFolder
+if ($LASTEXITCODE -ne 0) { throw '发布构建失败。' }
 $app = Join-Path $appFolder 'SpirePatch.exe'
 $startupError = Join-Path $appFolder 'startup-error.txt'
 
