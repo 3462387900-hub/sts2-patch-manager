@@ -30,6 +30,10 @@ public partial class MainWindow
     internal Func<string, ModInventory>? neonTestScanOverride;
     internal Func<NeonScanStamp, Task>? neonTestBeforeFullScanPublish;
     Action? neonTestCacheLocked;
+    Action<string>? neonTestRecoveryStarted;
+    IModInventoryRefreshBackend? neonTestOrphanBackend;
+    TimeSpan? neonTestOrphanDelay;
+    Func<Task>? neonTestBeforePreviewGameCheck;
     Func<Task>? neonTestBeforeHistory;
     Action? neonTestHistoryContended;
 
@@ -206,6 +210,7 @@ public partial class MainWindow
 
     async Task NeonRecoverTransactionsAsync(string root)
     {
+        if (neonFixtureDataRoot != null) neonTestRecoveryStarted?.Invoke(root);
         var owner = NeonCaptureScanStamp(root);
         bool wasWriting = transactionWriting;
         transactionWriting = true;
@@ -1077,8 +1082,9 @@ public partial class MainWindow
         RefreshNeonWorkbench(preserveViewport: true);
     }
 
-    async Task<bool> CheckGameRunningOffUiAsync(string root)
+    async Task<bool> CheckGameRunningOffUiAsync(string root, Func<Task>? beforeRead = null)
     {
+        if (beforeRead != null) await beforeRead();
         bool running = await Task.Run(() => GameEnvironment.Running(root));
         neonGameRunningRoot = root;
         neonGameRunningCached = running;
@@ -1290,7 +1296,7 @@ public partial class MainWindow
             long recoveryRevision = neonRecoveryRevision;
             var scanned = await Task.Run(() => WithNeonRecoveryIo(root, () =>
             {
-                var inv = ModManager.Scan(root);
+                var inv = neonFixtureDataRoot != null && neonTestScanOverride is { } scan ? scan(root) : ModManager.Scan(root);
                 var patchRep = Catalog.Scan(root, definitions, revision);
                 var recCache = LoadRecoveryCacheSync(root, dataRoot);
                 return (inv, patchRep, recCache);
@@ -1407,7 +1413,8 @@ public partial class MainWindow
         if (NeonRejectBusyToggle("重新打开此 MOD 的启停预览")) return;
 
         string root = selectedInstallRoot;
-        bool running = await CheckGameRunningOffUiAsync(root);
+        bool running = await CheckGameRunningOffUiAsync(root,
+            neonFixtureDataRoot != null ? neonTestBeforePreviewGameCheck : null);
         var current = modInventory.Mods.FirstOrDefault(m =>
             m.Folder.Equals(snapshotMod.Folder, StringComparison.OrdinalIgnoreCase) &&
             m.Manifest.Equals(snapshotMod.Manifest, StringComparison.OrdinalIgnoreCase));

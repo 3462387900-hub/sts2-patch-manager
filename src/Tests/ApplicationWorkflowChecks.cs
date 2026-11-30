@@ -6,13 +6,13 @@ namespace SpirePatch;
 
 internal static class ApplicationWorkflowChecks
 {
-    sealed class RecordingWatcher : IModFileWatcherService
+    sealed class RecordingWatcher(Action<string>? onStart = null) : IModFileWatcherService
     {
         public List<string> Calls { get; } = [];
         public event EventHandler<ModFileChangeEventArgs>? ChangeDetected { add { } remove { } }
         public event EventHandler<ModFileWatchQuietEventArgs>? QuietPeriodElapsed { add { } remove { } }
         public event EventHandler<ModFileWatchFailureEventArgs>? MonitoringFailed { add { } remove { } }
-        public void Start(string root) => Calls.Add("start:" + root);
+        public void Start(string root) { Calls.Add("start:" + root); onStart?.Invoke(root); }
         public void Stop() => Calls.Add("stop");
         public void DeferQuietPeriod() => Calls.Add("defer");
         public ModFileWatchReconfigurationResult CompleteQuietPeriod(ModFileWatchQuietEventArgs quiet) => new(false, null);
@@ -306,7 +306,7 @@ internal static class ApplicationWorkflowChecks
                 "MOD watcher reports buffer overflow and rebuilds its filesystem watchers");
         }
 
-        // Environment session: ordering and persistence are verified with a fake watcher.
+        // Verify the watcher state synchronously inside the directory-change callback.
         string gameA = Path.Combine(home, "game-a");
         string gameB = Path.Combine(home, "game-b");
         Directory.CreateDirectory(gameA);
@@ -314,19 +314,53 @@ internal static class ApplicationWorkflowChecks
         File.WriteAllText(Path.Combine(gameA, "SlayTheSpire2.exe"), "fixture");
         File.WriteAllText(Path.Combine(gameB, "SlayTheSpire2.exe"), "fixture");
         string settings = Path.Combine(home, "settings", "偏好.json");
-        var fakeWatcher = new RecordingWatcher();
-        var session = new GameEnvironmentSessionService(settings, fakeWatcher, gameA);
+        using var realWatcher = new ModFileWatcherService();
+        realWatcher.Start(gameA);
+        realWatcher.SimulateBufferOverflowForTests(gameA);
         var order = new List<string>();
+        using var recording = new RecordingWatcher(root =>
+        {
+            realWatcher.Start(root);
+            order.Add("start:" + root);
+        });
+        var session = new GameEnvironmentSessionService(settings, recording, gameA);
+        string? callbackRoot = null;
+        int callbackVersion = -1;
         session.DirectoryChanging += (_, args) => order.Add("cancel-old:" + args.PreviousRoot);
-        session.DirectoryChanged += (_, args) => order.Add("reset-state:" + args.CurrentRoot);
+        session.DirectoryChanged += (_, args) =>
+        {
+            order.Add("reset-state:" + args.CurrentRoot);
+            callbackRoot = realWatcher.CurrentRoot;
+            callbackVersion = realWatcher.ChangeVersion;
+        };
         var selected = session.SelectRoot(gameB, remember: true);
-        check(selected.Changed && session.CurrentRoot == Path.GetFullPath(gameB) &&
-            order.Count == 2 && order[0].StartsWith("cancel-old:", StringComparison.Ordinal) &&
-            order[1].StartsWith("reset-state:", StringComparison.Ordinal) &&
-            fakeWatcher.Calls.SequenceEqual(["start:" + Path.GetFullPath(gameB)]) &&
-            session.LoadRememberedRoot() == Path.GetFullPath(gameB),
-            "game-directory switch cancels old work, resets session state, restarts monitoring and saves preference");
-        fakeWatcher.Dispose();
+        check(selected.Changed && session.CurrentRoot == gameB && callbackRoot == gameB &&
+            callbackVersion == 0 && order.SequenceEqual(["cancel-old:" + gameA, "start:" + gameB, "reset-state:" + gameB]) &&
+            session.LoadRememberedRoot() == gameB,
+            $"game-directory callback sees the new watcher: root={callbackRoot}, version={callbackVersion}, order={string.Join(" -> ", order)}");
+
+        realWatcher.SimulateBufferOverflowForTests(gameB);
+        int unchangedVersion = realWatcher.ChangeVersion;
+        order.Clear();
+        check(!session.SelectRoot(gameB, remember: false).Changed && unchangedVersion > 0 &&
+            realWatcher.ChangeVersion == unchangedVersion && order.SequenceEqual(["start:" + gameB]),
+            "reselecting the same root retains the watcher generation and sends no directory change");
+
+        var vanished = Path.Combine(home, "vanishing-game");
+        Directory.CreateDirectory(vanished);
+        File.WriteAllText(Path.Combine(vanished, "SlayTheSpire2.exe"), "fixture");
+        session.DirectoryChanging += (_, args) =>
+        {
+            if (args.CurrentRoot != vanished) return;
+            File.Delete(Path.Combine(vanished, "SlayTheSpire2.exe"));
+            Directory.Delete(vanished);
+        };
+        bool monitoringFailed = false;
+        realWatcher.MonitoringFailed += (_, args) => monitoringFailed = args.Root == vanished;
+        order.Clear();
+        check(session.SelectRoot(vanished, remember: false).Changed && monitoringFailed &&
+            callbackRoot == null && callbackVersion == 0 && order.Last() == "reset-state:" + vanished,
+            "watcher startup failure reports MonitoringFailed and still resets the selected session");
 
         // Snapshot workflow: isolated game tree, full preview/restore and cache invalidation.
         string snapshotRoot = Path.Combine(home, "snapshot-game");

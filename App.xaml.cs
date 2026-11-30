@@ -60,6 +60,18 @@ public partial class App : Application
             if(e.Args.Contains("--workspace-self-test")) { await WorkspaceChecks.RunAsync(e.Args[1],e.Args[2]); Shutdown(0); return; }
             if(e.Args.Contains("--selection-self-test")) { await SelectionChecks.RunAsync(e.Args[1],e.Args[2],e.Args[3]); Shutdown(0); return; }
             if(e.Args.Contains("--recommendation-self-test")) { RecommendationChecks.Run(e.Args.Last()); Shutdown(0); return; }
+            if(e.Args.Contains("--application-workflow-self-test"))
+            {
+                string output = Path.GetFullPath(e.Args.Last());
+                var lines = new List<string>();
+                await ApplicationWorkflowChecks.RunAsync(Path.GetDirectoryName(output)!, (passed, description) =>
+                {
+                    lines.Add((passed ? "PASS " : "FAIL ") + description);
+                    File.WriteAllLines(output, lines);
+                    if (!passed) throw new InvalidOperationException(description);
+                });
+                Shutdown(0); return;
+            }
             if(e.Args.Contains("--self-test")) { CoreChecks.Run(e.Args.Last()); Shutdown(0); return; }
             if(e.Args.Contains("--online-self-test")) { await OnlineChecks.RunAsync(e.Args.Last()); Shutdown(0); return; }
             if(e.Args.Contains("--github-mod-install-self-test")) { await GitHubModInstallChecks.RunAsync(e.Args.Last()); Shutdown(0); return; }

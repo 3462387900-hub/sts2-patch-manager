@@ -18,7 +18,8 @@ public partial class MainWindow
     }
 
     // Run the normal observation/settings logic but stop at the file-write boundary.
-    sealed class RecordingOrphanBackend(Action? afterRead = null, Action? beforeObservationReturns = null) : IModInventoryRefreshBackend
+    sealed class RecordingOrphanBackend(Action? afterRead = null, Action? beforeObservationReturns = null,
+        bool realReconcile = false) : IModInventoryRefreshBackend
     {
         public int Scans, Observations, Reconciliations;
         public bool? LastObservedSetting;
@@ -42,8 +43,18 @@ public partial class MainWindow
         public OrphanPatchOutcome Reconcile(string root, string dataRoot)
         {
             Interlocked.Increment(ref Reconciliations);
-            return OrphanPatchOutcome.Empty(ModManager.Scan(root));
+            return realReconcile ? OrphanPatchAutoStop.Reconcile(root, dataRoot, fixture: true) :
+                OrphanPatchOutcome.Empty(new([], []));
         }
+    }
+
+    void SetNeonOrphanProbe(RecordingOrphanBackend? backend)
+    {
+        neonTestOrphanBackend = backend;
+        neonTestOrphanDelay = backend == null ? null : TimeSpan.Zero;
+        modInventoryRefresh = backend == null ? null : new(NeonDataRoot, backend, TimeSpan.Zero);
+        _ = neonTestOrphanBackend;
+        _ = neonTestOrphanDelay;
     }
 
     internal async Task CheckNeonScanQueueAsync(string output, string? probe = null)
@@ -235,6 +246,118 @@ public partial class MainWindow
                 Check(NeonRecoveryChecked(game) && NeonCanWrite(game), "retry established both recovery checks after transient local contention");
             }
 
+            async Task CheckSingleTrack(bool write)
+            {
+                string game = CreateGame(write ? "SingleTrackWrite" : "SingleTrackRead");
+                AddMod(game, "HextechRunes");
+                AddMod(game, "LargeHealDisplayFix");
+                await Select(game);
+                OrphanPatchAutoStop.SetEnabled(NeonDataRoot, write);
+                OrphanPatchAutoStop.Observe(game, NeonDataRoot, modInventory!, write);
+                var backend = new RecordingOrphanBackend(realReconcile: write);
+                SetNeonOrphanProbe(backend);
+                var oldHealth = lifecycleReport;
+                int recoveries = 0, reads = 0, readsAfterWrite = 0;
+                var view = neonWorkbenchView!;
+                int oldCacheRevision = (int)neonRecoveryRevision;
+                neonTestRecoveryStarted = root => { if (root == game) recoveries++; };
+                neonTestScanOverride = root =>
+                {
+                    var inventory = ModManager.Scan(root);
+                    if (root == game)
+                    {
+                        Interlocked.Increment(ref reads);
+                        if (inventory.Mods.Any(m => m.Id == "LargeHealDisplayFix" && !m.Enabled))
+                            Interlocked.Increment(ref readsAfterWrite);
+                    }
+                    return inventory;
+                };
+                busy = true;
+                try
+                {
+                    Directory.Move(Path.Combine(game, "mods", "HextechRunes"), Path.Combine(parent, "removed-" + Path.GetFileName(game)));
+                    await Until(() => pendingNeonRequest?.Quiet != null, "native quiet behind busy owner");
+                    await RequestNeonWork(write ? NeonScanWork.Catalog : NeonScanWork.Health);
+                    Check(pendingNeonRequest?.Work.HasFlag(NeonScanWork.Catalog | NeonScanWork.Watch) == true,
+                        "native Watch and catalog work merged before the queue drained");
+                    busy = false;
+                    await Until(() => !busy && activeNeonRequest == null && !neonRescanPending && !modInventoryDirty,
+                        "merged scan published");
+                    if (!write)
+                    {
+                        Check(recoveries == 1 && reads + backend.Scans == 1 && backend.Observations == 1 &&
+                            backend.LastObservedSetting == false && backend.Reconciliations == 0 &&
+                            !Has("HextechRunes") && HasValidLifecycleReport,
+                            $"merged Watch + Health: recoveries={recoveries}, scans={reads + backend.Scans}, observations={backend.Observations}, writes={backend.Reconciliations}");
+                    }
+                    else
+                    {
+                        string vault = Path.Combine(game, ModManager.StorageName);
+                        Check(backend.Reconciliations == 1 && readsAfterWrite > 0 &&
+                            modInventory!.Mods.Single(m => m.Id == "LargeHealDisplayFix").Enabled == false &&
+                            view.CurrentSnapshot!.AllRows.Any(r => r.Mod.Id == "LargeHealDisplayFix" && !r.Mod.Enabled) &&
+                            !File.Exists(Path.Combine(game, "mods", "LargeHealDisplayFix", "LargeHealDisplayFix.json")) &&
+                            Directory.EnumerateFiles(vault, "LargeHealDisplayFix.json", SearchOption.AllDirectories).Any() &&
+                            oldHealth != null && lifecycleReport == null && lifecycleStale && !view.CurrentSnapshot.IsLifecycleHealthValid &&
+                            neonRecoveryRevision > oldCacheRevision && orphanPatchNotice?.Contains("已自动停用") == true &&
+                            neonActivityLog.Any(x => x.Text == orphanPatchNotice) &&
+                            WorkbenchText(view.ToastRackControl).Contains("已自动停用"),
+                            $"real reconcile: writes={backend.Reconciliations}, postwrite reads={readsAfterWrite}, old health cleared={lifecycleReport == null}, cache revision={neonRecoveryRevision}, notice={orphanPatchNotice}");
+                    }
+                }
+                finally
+                {
+                    busy = false;
+                    neonTestRecoveryStarted = null;
+                    neonTestScanOverride = null;
+                    SetNeonOrphanProbe(null);
+                }
+            }
+
+            static string WorkbenchText(DependencyObject root)
+            {
+                string text = root is TextBlock block ? block.Text : "";
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+                    text += WorkbenchText(VisualTreeHelper.GetChild(root, i));
+                return text;
+            }
+
+            async Task CheckPreviewWindow()
+            {
+                await Select(a);
+                var original = modInventory!.Mods.Single(m => m.Id == "Alpha");
+                var view = neonWorkbenchView!;
+                foreach (bool writing in new[] { false, true })
+                {
+                    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    neonTestBeforePreviewGameCheck = () => { entered.TrySetResult(); return release.Task; };
+                    var preview = NeonPreviewToggleModAsync(original);
+                    try
+                    {
+                        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        busy = !writing;
+                        transactionWriting = writing;
+                        release.SetResult();
+                        await preview.WaitAsync(TimeSpan.FromSeconds(10));
+                        string message = WorkbenchText(view.ToastRackControl);
+                        Check(!view.IsModalOpen && message.Contains("完成后请重新打开此 MOD 的启停预览") &&
+                            message.Contains(writing ? "正在写入文件" : "正在处理其他操作"),
+                            $"preview after game-check await refused occupied state: writing={writing}, modal={view.IsModalOpen}, toast={message}");
+                    }
+                    finally
+                    {
+                        release.TrySetResult();
+                        busy = false;
+                        transactionWriting = false;
+                        neonTestBeforePreviewGameCheck = null;
+                    }
+                }
+            }
+
+            if (probe is null or "--probe-single-track") await CheckSingleTrack(write: false);
+            if (probe is null or "--probe-postwrite-read") await CheckSingleTrack(write: true);
+            if (probe is null or "--probe-preview-window") await CheckPreviewWindow();
             if (probe is null or "--probe-watch-hold") await CheckHeldWatch();
             if (probe is null or "--probe-covered-quiet") await CheckCoveredQuiet();
             if (probe is null or "--probe-local-recovery-lock") await CheckUnscopedRootOwner();
