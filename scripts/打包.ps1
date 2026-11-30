@@ -27,8 +27,12 @@ Copy-Item -LiteralPath $appFolder -Destination $testBin -Recurse
 $app = Join-Path $testBin 'SpirePatch.exe'
 $startupError = Join-Path $testBin 'startup-error.txt'
 
-function Invoke-PackagingCheck([string]$Mode, [string[]]$Paths, [string]$Proof) {
+function Invoke-PackagingCheck([string]$Mode, [string[]]$Paths = @(), [string]$Proof = '') {
     $caseRoot = Join-Path $testRoot $Mode
+    if (!$Proof) {
+        $Proof = Join-Path $caseRoot ($Mode + '.txt')
+        $Paths += $Proof
+    }
     $temp = Join-Path $caseRoot 'temp'
     [IO.Directory]::CreateDirectory($temp) | Out-Null
     $previousTemp = $env:TEMP
@@ -66,8 +70,7 @@ function Invoke-PackagingCapture([string]$Mode, [string]$FixtureName, [string]$O
 }
 
 foreach ($mode in @('safety-self-test','self-test','recommendation-self-test','online-self-test','github-mod-install-self-test','github-mod-discovery-self-test','github-network-self-test', 'supply-station-self-test', 'supply-station-manifest-self-test','supply-station-content-self-test','workshop-mod-install-self-test','workshop-mod-update-self-test','update-self-test','auto-update-self-test','coop-self-test','coop-actions-self-test','catalog-v3-self-test','patch-organizer-self-test','patch-lifecycle-self-test','workspace-integration-self-test','manager-update-cleanup-self-test','workshop-zip-self-test','neon-session-scan-self-test','neon-p1-self-test','neon-p2-self-test','neon-perf-self-test')) {
-    $result = Join-Path $testRoot ($mode + '.txt')
-    Invoke-PackagingCheck $mode @($result) $result
+    Invoke-PackagingCheck $mode
 }
 # Verify real WPF navigation and row actions against isolated mock game folders.
 Invoke-PackagingCapture 'capture-workspace' 'ui-fixtures' 'ui-capture' '四项功能界面验证.txt'
@@ -76,8 +79,7 @@ Invoke-PackagingCapture 'capture-neon-motion' 'neon-motion-fixtures' 'neon-motio
 Invoke-PackagingCapture 'capture-neon-toggle-repro' 'neon-toggle-fixtures' 'neon-toggle-capture' '复测验收报告.txt'
 
 if (!$BuildOnly) {
-    $integrationResult = Join-Path $testRoot 'integration-check.txt'
-    Invoke-PackagingCheck 'integration-check' @([IO.Path]::GetFullPath($Bundle), [IO.Path]::GetFullPath($Fixture), $integrationResult) $integrationResult
+    Invoke-PackagingCheck 'integration-check' @([IO.Path]::GetFullPath($Bundle), [IO.Path]::GetFullPath($Fixture))
 }
 
 # Exceptional probes deliberately write startup-error.txt. Run them last so
