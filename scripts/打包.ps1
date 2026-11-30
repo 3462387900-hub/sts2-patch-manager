@@ -19,8 +19,12 @@ $testRoot = Join-Path $runRoot '验证记录'
 New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
 dotnet publish (Join-Path $sourceRoot 'SpirePatch.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None "-p:InformationalVersion=$InformationalVersion" --artifacts-path (Join-Path $testRoot 'publish-build') -o $appFolder
 if ($LASTEXITCODE -ne 0) { throw '发布构建失败。' }
-$app = Join-Path $appFolder 'SpirePatch.exe'
-$startupError = Join-Path $appFolder 'startup-error.txt'
+# Any failing check can write startup-error.txt next to the binary.
+# Run all gates from the same isolated copy, leaving the publish output pristine.
+$testBin = Join-Path $testRoot 'exit-probe-bin'
+Copy-Item -LiteralPath $appFolder -Destination $testBin -Recurse
+$app = Join-Path $testBin 'SpirePatch.exe'
+$startupError = Join-Path $testBin 'startup-error.txt'
 
 function Invoke-PackagingCheck([string]$Mode, [string[]]$Paths, [string]$Proof) {
     $caseRoot = Join-Path $testRoot $Mode
@@ -70,18 +74,17 @@ Invoke-PackagingCapture 'capture-neon-workbench' 'neon-workbench-fixtures' 'neon
 Invoke-PackagingCapture 'capture-neon-motion' 'neon-motion-fixtures' 'neon-motion-capture' '动效验收报告.txt'
 Invoke-PackagingCapture 'capture-neon-toggle-repro' 'neon-toggle-fixtures' 'neon-toggle-capture' '复测验收报告.txt'
 
-# The exceptional exit probes intentionally write startup-error.txt next to
-# the binary. Keep their executable, diagnostics and fixtures outside the app.
-$exitBin = Join-Path $testRoot 'exit-probe-bin'
-Copy-Item -LiteralPath $appFolder -Destination $exitBin -Recurse
-& (Join-Path $PSScriptRoot 'Test-NeonCaptureExit.ps1') -Dll (Join-Path $exitBin 'SpirePatch.dll') -EvidenceRoot (Join-Path $testRoot 'exit-probes')
-Write-Output 'PASS Test-NeonCaptureExit.ps1 (normal / drain / hold)'
-
 if (!$BuildOnly) {
     $integrationResult = Join-Path $testRoot 'integration-check.txt'
     Invoke-PackagingCheck 'integration-check' @([IO.Path]::GetFullPath($Bundle), [IO.Path]::GetFullPath($Fixture), $integrationResult) $integrationResult
 }
-if (Test-Path -LiteralPath $startupError) { throw '构建目录包含 startup-error.txt，发布门禁失败。' }
+
+# Exceptional probes deliberately write startup-error.txt. Run them last so
+# the normal probe can verify that the earlier gates left the copy clean.
+& (Join-Path $PSScriptRoot 'Test-NeonCaptureExit.ps1') -Dll (Join-Path $testBin 'SpirePatch.dll') -EvidenceRoot (Join-Path $testRoot 'exit-probes')
+Write-Output 'PASS Test-NeonCaptureExit.ps1 (normal / drain / hold)'
+
+if (Test-Path -LiteralPath (Join-Path $appFolder 'startup-error.txt')) { throw '构建目录包含 startup-error.txt，发布门禁失败。' }
 $residual = @(Get-Process -Name SpirePatch -ErrorAction SilentlyContinue).Count
 if ($residual -ne 0) { throw "验证结束后仍有 $residual 个 SpirePatch 进程。" }
 Write-Output 'PASS appFolder has no startup-error.txt; residual SpirePatch=0'
