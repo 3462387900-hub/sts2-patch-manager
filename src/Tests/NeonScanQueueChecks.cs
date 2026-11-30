@@ -290,16 +290,26 @@ public partial class MainWindow
                     else
                     {
                         string vault = Path.Combine(game, ModManager.StorageName);
+                        var snapshot = view.CurrentSnapshot!;
+                        var patch = snapshot.AllCatalogPatches.Single(p => p.PatchId == "LargeHealDisplayFix");
                         Check(backend.Reconciliations == 1 && readsAfterWrite > 0 &&
                             modInventory!.Mods.Single(m => m.Id == "LargeHealDisplayFix").Enabled == false &&
-                            view.CurrentSnapshot!.AllRows.Any(r => r.Mod.Id == "LargeHealDisplayFix" && !r.Mod.Enabled) &&
-                            !File.Exists(Path.Combine(game, "mods", "LargeHealDisplayFix", "LargeHealDisplayFix.json")) &&
-                            Directory.EnumerateFiles(vault, "LargeHealDisplayFix.json", SearchOption.AllDirectories).Any() &&
-                            oldHealth != null && lifecycleReport == null && lifecycleStale && !view.CurrentSnapshot.IsLifecycleHealthValid &&
-                            neonRecoveryRevision > oldCacheRevision && orphanPatchNotice?.Contains("已自动停用") == true &&
-                            neonActivityLog.Any(x => x.Text == orphanPatchNotice) &&
+                            patch.InstalledMod is { Enabled: false } && patch.ScanState?.Status == "已停用",
+                            $"real reconcile published disabled patch: writes={backend.Reconciliations}, postwrite reads={readsAfterWrite}, projected={patch.ScanState?.Status}");
+                        Check(!File.Exists(Path.Combine(game, "mods", "LargeHealDisplayFix", "LargeHealDisplayFix.json")) &&
+                            Directory.EnumerateFiles(vault, "记录.json", SearchOption.AllDirectories).Any(receipt =>
+                            {
+                                using var record = JsonDocument.Parse(File.ReadAllText(receipt));
+                                return record.RootElement.GetProperty("Status").GetString() == "disabled" &&
+                                    record.RootElement.GetProperty("ModId").GetString() == "LargeHealDisplayFix" &&
+                                    File.Exists(Path.Combine(Path.GetDirectoryName(receipt)!, "内容", "LargeHealDisplayFix.json"));
+                            }), "real reconcile stored the disabled receipt and payload");
+                        Check(oldHealth != null && lifecycleReport == null && lifecycleStale && !snapshot.IsLifecycleHealthValid &&
+                            neonRecoveryRevision > oldCacheRevision,
+                            "real reconcile invalidated pre-write health and recovery cache");
+                        Check(orphanPatchNotice?.Contains("已自动停用") == true && neonActivityLog.Any(x => x.Text == orphanPatchNotice) &&
                             WorkbenchText(view.ToastRackControl).Contains("已自动停用"),
-                            $"real reconcile: writes={backend.Reconciliations}, postwrite reads={readsAfterWrite}, old health cleared={lifecycleReport == null}, cache revision={neonRecoveryRevision}, notice={orphanPatchNotice}");
+                            $"real reconcile published notice, activity and toast: {orphanPatchNotice}");
                     }
                 }
                 finally
