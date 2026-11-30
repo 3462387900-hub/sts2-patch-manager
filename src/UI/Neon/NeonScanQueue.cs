@@ -80,22 +80,96 @@ public partial class MainWindow
         }), DispatcherPriority.Background);
     }
 
-    async Task<bool> NeonObserveCoveredQuietAsync(NeonScanStamp stamp, ModInventory inventory)
+    ModInventory ReadNeonQueueInventory(string root, IModInventoryRefreshBackend? fixtureBackend) =>
+        neonFixtureDataRoot != null && neonTestScanOverride is { } scan
+            ? scan(root) : fixtureBackend?.Scan(root) ?? ModManager.Scan(root);
+
+    void NeonReportOrphanNotice(string notice, NeonTone tone)
+    {
+        orphanPatchNotice = notice;
+        RecordNeonActivity("patch", notice);
+        neonWorkbenchView?.ShowToast(notice, tone);
+    }
+
+    async Task<bool> NeonObserveOrphanPatchesAsync(NeonScanStamp stamp, ModInventory inventory,
+        bool recoveryChecked, IModInventoryRefreshBackend? fixtureBackend)
     {
         if (inventory.Issues.Count != 0) return false;
-        string dataRoot = NeonDataRoot;
-        busy = true;
+        string root = stamp.Root, dataRoot = NeonDataRoot;
+        bool Current() => !neonWindowClosing && UiThemes.IsNeon && NeonScanStampCurrent(stamp);
+        OrphanPatchCandidate[] candidates;
         try
         {
-            // Record the observed inventory without reopening recovery or reading the
-            // MOD tree twice. Only candidates reach the existing guarded reconcile workflow.
-            bool hasCandidates = await Task.Run(() => GameEnvironment.WithLock(stamp.Root, () =>
-                NeonScanStampCurrent(stamp) &&
-                OrphanPatchAutoStop.Observe(stamp.Root, dataRoot, inventory,
-                    OrphanPatchAutoStop.Enabled(dataRoot)).Length != 0));
-            return hasCandidates && NeonScanStampCurrent(stamp);
+            candidates = await Task.Run(() => GameEnvironment.WithLock(root, () =>
+            {
+                if (!Current()) return [];
+                bool enabled = OrphanPatchAutoStop.Enabled(dataRoot);
+                return fixtureBackend?.Observe(root, dataRoot, inventory, enabled)
+                    ?? OrphanPatchAutoStop.Observe(root, dataRoot, inventory, enabled);
+            }));
         }
-        finally { busy = false; }
+        catch (Exception error) when (error is not (LocalGameRootLockException or ExternalGameRootLockException))
+        {
+            if (Current())
+                NeonReportOrphanNotice("孤立补丁自动检查未完成：" + error.Message, NeonTone.Amber);
+            return false;
+        }
+
+        if (candidates.Length == 0 || !Current()) return false;
+        neonScanStageText = "发现可能失去对应 MOD 的独立修复补丁，等待文件操作结束并再次校验…";
+        await Task.Delay(neonFixtureDataRoot == null ? TimeSpan.FromMilliseconds(3500)
+            : neonTestOrphanDelay ?? TimeSpan.FromMilliseconds(3500));
+        if (!Current()) return false;
+        // A covered quiet normally needs no IO recovery. Only a candidate may open
+        // this boundary, and a scan that already recovered must never recover twice.
+        if (!recoveryChecked) await NeonRecoverTransactionsAsync(root);
+        if (!Current() || !NeonCanWrite(root) || !OrphanPatchAutoStop.Enabled(dataRoot)) return false;
+
+        OrphanPatchOutcome? outcome;
+        transactionWriting = true;
+        try
+        {
+            outcome = await Task.Run(() => GameEnvironment.WithLock(root, () =>
+            {
+                if (!Current() || !OrphanPatchAutoStop.Enabled(dataRoot)) return null;
+                return fixtureBackend?.Reconcile(root, dataRoot) ?? OrphanPatchAutoStop.Reconcile(root, dataRoot);
+            }));
+        }
+        catch
+        {
+            if (SameNeonSession(stamp)) NeonInvalidateOrphanWriteState();
+            throw;
+        }
+        finally
+        {
+            transactionWriting = false;
+            modFileWatcher.DeferQuietPeriod();
+        }
+
+        if (outcome == null || !SameNeonSession(stamp)) return false;
+        bool changed = outcome.Disabled.Length > 0;
+        if (changed)
+        {
+            NeonInvalidateOrphanWriteState();
+            NeonReportOrphanNotice($"已自动停用 {outcome.Disabled.Length} 个失去目标 MOD 的修复补丁：" +
+                string.Join("、", outcome.Disabled.Take(3)) + (outcome.Disabled.Length > 3 ? " 等" : "") +
+                "。补丁文件完整保留，可在修复补丁中重新启用。", NeonTone.Sage);
+        }
+        if (outcome.Skipped.Length > 0)
+            NeonReportOrphanNotice("部分修复补丁未能自动停用：" + string.Join("；", outcome.Skipped.Take(2)) +
+                "。未改变这些补丁的文件，请退出游戏或检查 MOD 目录后再刷新。", NeonTone.Amber);
+        return changed;
+    }
+
+    void NeonInvalidateOrphanWriteState()
+    {
+        modInventoryDirty = true;
+        githubDiscovery?.ClearCache();
+        modSourceCheckWorkflow?.InvalidateAll();
+        InvalidateNeonRecoveryCache();
+        report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null;
+        modTogglePreview = null; lastInstallResult = null;
+        InvalidateLifecycle("目标 MOD 已移除，相关修复补丁状态已变化，请重新扫描补丁健康。");
     }
 
     async Task DrainNeonWorkAsync(NeonScanRequest? manualRequest = null)
@@ -109,34 +183,21 @@ public partial class MainWindow
         activeNeonRequest = request;
         try
         {
-            bool observed = false;
+            bool observeQuiet = false;
+            ModInventory? covered = null;
             if (request.Quiet is { } quiet && modFileWatcher.IsSession(quiet.Session) &&
                 quiet.Version == modFileWatcher.ChangeVersion)
             {
-                // A full scan already checked these files. A quiet notification can still
-                // owe an orphan observation (even when it arrived after publication).
-                var covered = !quiet.Overflow && quiet.Version <= modInventoryCleanVersion && !modInventoryDirty
+                // A full scan may cover the contents without performing the native
+                // quiet event's orphan observation.
+                covered = !quiet.Overflow && quiet.Version <= modInventoryCleanVersion && !modInventoryDirty
                     ? modInventory : null;
-                observed = PrepareModWatchQuiet(quiet, request.ObservationPending || covered != null);
-                if (observed && covered != null && !modInventoryDirty)
-                    observed = await NeonObserveCoveredQuietAsync(request.Stamp, covered);
-                if (observed && !neonWindowClosing) await RefreshModInventoryWorkflowAsync();
+                observeQuiet = PrepareModWatchQuiet(quiet, request.ObservationPending || covered != null);
+                if (modInventoryDirty) covered = null;
             }
-            if (neonWindowClosing || !SameNeonSession(request.Stamp)) return;
-            if (request.Work.HasFlag(NeonScanWork.Catalog))
-                await RunNeonFullScanAsync(request.Stamp, request.Work.HasFlag(NeonScanWork.Health),
-                    request.Work.HasFlag(NeonScanWork.UserFeedback));
-            else if (request.Work.HasFlag(NeonScanWork.Inventory) && !observed)
-            {
-                busy = true;
-                try
-                {
-                    await NeonRecoverTransactionsAsync(request.Stamp.Root);
-                    if (SameNeonSession(request.Stamp) && await NeonScanAndPublishAsync(request.Stamp.Root))
-                        await RefreshNeonWorkbenchAsync();
-                }
-                finally { busy = false; }
-            }
+
+            if (observeQuiet || request.Work.HasFlag(NeonScanWork.Inventory))
+                await RunNeonQueueScanAsync(request, observeQuiet, covered);
         }
         catch (Exception ex)
         {

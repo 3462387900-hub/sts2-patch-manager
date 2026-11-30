@@ -1265,15 +1265,22 @@ public partial class MainWindow
         return RequestNeonWork(userInitiated ? work | NeonScanWork.UserFeedback : work);
     }
 
-    async Task RunNeonFullScanAsync(NeonScanStamp session, bool includeLifecycle, bool userInitiated)
+    async Task RunNeonQueueScanAsync(NeonScanRequest request, bool observeQuiet, ModInventory? covered)
     {
+        var session = request.Stamp;
         string root = session.Root;
+        bool includeCatalog = request.Work.HasFlag(NeonScanWork.Catalog);
+        bool includeLifecycle = request.Work.HasFlag(NeonScanWork.Health);
+        bool userInitiated = request.Work.HasFlag(NeonScanWork.UserFeedback);
         int epoch = lifecycleEpoch;
         busy = true;
-        neonScanning = true;
-        neonScanStageText = "正在扫描本地 MOD 目录与依赖清单…";
-        if (includeLifecycle) lifecycleScanning = true;
-        RefreshNeonWorkbench(preserveViewport: true);
+        if (includeCatalog)
+        {
+            neonScanning = true;
+            neonScanStageText = "正在扫描本地 MOD 目录与依赖清单…";
+            if (includeLifecycle) lifecycleScanning = true;
+            RefreshNeonWorkbench(preserveViewport: true);
+        }
         if (userInitiated && modInventory != null)
             neonWorkbenchView?.ShowToast("正在扫描本地 MOD 清单…", NeonTone.Neutral, tag: "scan-progress");
         try
@@ -1285,26 +1292,61 @@ public partial class MainWindow
             var definitions = sourceCurrent && onlineCatalog != null ? onlineCatalog.Patches : Catalog.Bundled;
             string revision = sourceCurrent && onlineCatalog != null ? onlineCatalog.Commit : Catalog.Revision;
 
-            await NeonRecoverTransactionsAsync(root);
+            bool readInventory = includeCatalog || covered == null;
+            // A native quiet owns its own generation. Recovery may advance it, in
+            // which case a later quiet will observe the new generation.
+            var quietStamp = NeonCaptureScanStamp(root);
+            if (readInventory)
+            {
+                if (observeQuiet)
+                {
+                    modSourceCheckWorkflow?.CancelAll();
+                    modTogglePreview = null;
+                }
+                await NeonRecoverTransactionsAsync(root);
+            }
+            if (neonWindowClosing || !SameNeonSession(session)) return;
 
-            // Recovery may itself write files. Capture the scan generation only after it has finished.
-            if (!SameNeonSession(session)) { NeonRejectStaleScan(session); return; }
             epoch = lifecycleEpoch;
             var scanStamp = NeonCaptureScanStamp(root);
-            // Phase 1: Fast local MOD inventory + patch scan + recovery cache preload so UI stays non-blocking.
             string dataRoot = NeonDataRoot;
+            var fixtureBackend = observeQuiet && neonFixtureDataRoot != null ? neonTestOrphanBackend : null;
+            var inventory = readInventory
+                ? await Task.Run(() => WithNeonRecoveryIo(root, () => ReadNeonQueueInventory(root, fixtureBackend)))
+                : covered!;
+            if (!NeonScanStampCurrent(scanStamp)) { NeonRejectStaleScan(scanStamp); return; }
+            if (observeQuiet && readInventory)
+            {
+                githubDiscovery?.ClearCache();
+                modSourceCheckWorkflow?.InvalidateAll();
+                if (ModEnvironmentSnapshots.TakeRecoveryNotice() is { } recoveryNotice)
+                    neonWorkbenchView?.ShowToast(recoveryNotice, NeonTone.Amber);
+            }
+
+            bool orphanWrite = observeQuiet && quietStamp == scanStamp &&
+                await NeonObserveOrphanPatchesAsync(scanStamp, inventory, readInventory, fixtureBackend);
+            if (neonWindowClosing || !SameNeonSession(session)) return;
+            if (orphanWrite)
+            {
+                // Reconcile can advance the watcher generation. Certify a new read
+                // against the post-write generation, never the pre-write inventory.
+                scanStamp = NeonCaptureScanStamp(root);
+                inventory = await Task.Run(() => WithNeonRecoveryIo(root, () => ReadNeonQueueInventory(root, fixtureBackend)));
+            }
+            if (!readInventory && !orphanWrite) return;
+            if (!NeonScanStampCurrent(scanStamp)) { NeonRejectStaleScan(scanStamp); return; }
+            if (!includeCatalog)
+            {
+                NeonTryPublishInventory(scanStamp, inventory);
+                return;
+            }
+
             long recoveryRevision = neonRecoveryRevision;
             var scanned = await Task.Run(() => WithNeonRecoveryIo(root, () =>
-            {
-                var inv = neonFixtureDataRoot != null && neonTestScanOverride is { } scan ? scan(root) : ModManager.Scan(root);
-                var patchRep = Catalog.Scan(root, definitions, revision);
-                var recCache = LoadRecoveryCacheSync(root, dataRoot);
-                return (inv, patchRep, recCache);
-            }));
-
+                (patchRep: Catalog.Scan(root, definitions, revision), recCache: LoadRecoveryCacheSync(root, dataRoot))));
             if (neonFixtureDataRoot != null && neonTestBeforeFullScanPublish is { } probe)
                 await probe(scanStamp);
-            if (!NeonTryPublishInventory(scanStamp, scanned.inv, () =>
+            if (!NeonTryPublishInventory(scanStamp, inventory, () =>
             {
                 neonRecoveryCacheRoot = root;
                 neonCachedSnapshots = scanned.recCache.Snapshots;
@@ -1319,7 +1361,7 @@ public partial class MainWindow
             neonWorkbenchView?.ClearAllPendingScanStates();
 
             // Phase 2: History hashing + upstream lifecycle evidence check (list already visible!).
-            if (includeLifecycle && !NeonRecoveryBlocked(root) && scanned.inv.Issues.Count == 0 && scanned.patchRep.InventoryComplete)
+            if (includeLifecycle && !orphanWrite && !NeonRecoveryBlocked(root) && inventory.Issues.Count == 0 && scanned.patchRep.InventoryComplete)
             {
                 neonScanStageText = "本地清单已读取，正在核对文件指纹与补丁健康…";
                 RefreshNeonWorkbench(preserveViewport: true);
@@ -1356,7 +1398,7 @@ public partial class MainWindow
                     }
                 }
 
-                var evaluated = PatchLifecycle.Evaluate(root, hist, evidence, evidenceStatus, scanned.patchRep, scanned.inv);
+                var evaluated = PatchLifecycle.Evaluate(root, hist, evidence, evidenceStatus, scanned.patchRep, inventory);
                 if (epoch != lifecycleEpoch || !NeonScanStampCurrent(scanStamp))
                 {
                     NeonRejectStaleScan(scanStamp);
@@ -1376,13 +1418,13 @@ public partial class MainWindow
                     healthPublished = true;
                 });
                 if (!healthPublished) { NeonRejectStaleScan(scanStamp); return; }
-                RecordNeonActivity("scan", $"完成补丁健康核验（{scanned.inv.Mods.Count(m => !ModPresentation.IsIndependentPatch(m))} 项普通 MOD · 变化 {hist.Changes.Length} 项）。");
+                RecordNeonActivity("scan", $"完成补丁健康核验（{inventory.Mods.Count(m => !ModPresentation.IsIndependentPatch(m))} 项普通 MOD · 变化 {hist.Changes.Length} 项）。");
                 neonWorkbenchView?.DismissToastsByTag("scan-progress");
                 neonWorkbenchView?.ShowToast("重新扫描与补丁健康核验已完成");
             }
-            else
+            else if (!orphanWrite)
             {
-                RecordNeonActivity("scan", $"完成本地只读扫描（{scanned.inv.Mods.Count(m => !ModPresentation.IsIndependentPatch(m))} 项普通 MOD）。");
+                RecordNeonActivity("scan", $"完成本地只读扫描（{inventory.Mods.Count(m => !ModPresentation.IsIndependentPatch(m))} 项普通 MOD）。");
                 neonWorkbenchView?.DismissToastsByTag("scan-progress");
                 neonWorkbenchView?.ShowToast("只读扫描完成（未修改任何游戏文件）");
             }

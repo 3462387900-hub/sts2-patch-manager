@@ -1282,7 +1282,7 @@ public partial class MainWindow
         var inlineRescanBtn = Descendants<Button>(view.InspectorBodyControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("重新扫描核验依赖"));
         var quietBackend = new RecordingOrphanBackend();
-        modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, quietBackend, TimeSpan.Zero);
+        SetNeonOrphanProbe(quietBackend);
         var readBeforeQuiet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseInlineScan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         neonTestBeforeFullScanPublish = _ =>
@@ -1307,8 +1307,8 @@ public partial class MainWindow
         }
         await SettleToggleWorkAsync();
         Check(!ToggleWorkPending() && quietBackend.Scans == 0,
-            $"原位重新扫描覆盖同代变化后，旧清单扫描次数={quietBackend.Scans}；" + ToggleState());
-        modInventoryRefresh = null;
+            $"原位重新扫描覆盖同代变化后，同代 Watch 额外读取次数={quietBackend.Scans}；" + ToggleState());
+        SetNeonOrphanProbe(null);
         Check(view.GetInlineToggleStatus("STS2-RitsuLib") == null &&
               view.CurrentSnapshot!.AllRows.Single(r => r.Mod.Id == "STS2-RitsuLib").Mod.Enabled &&
               !view.CurrentSnapshot!.AllRows.Single(r => r.Mod.Id == "Ray").HasDanger,

@@ -52,9 +52,6 @@ public partial class MainWindow
     {
         neonTestOrphanBackend = backend;
         neonTestOrphanDelay = backend == null ? null : TimeSpan.Zero;
-        modInventoryRefresh = backend == null ? null : new(NeonDataRoot, backend, TimeSpan.Zero);
-        _ = neonTestOrphanBackend;
-        _ = neonTestOrphanDelay;
     }
 
     internal async Task CheckNeonScanQueueAsync(string output, string? probe = null)
@@ -145,7 +142,7 @@ public partial class MainWindow
                 string game = CreateGame("HeldQuiet");
                 await Select(game);
                 var backend = new RecordingOrphanBackend();
-                modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, backend, TimeSpan.Zero);
+                SetNeonOrphanProbe(backend);
                 var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 void RecordQuiet(object? sender, ModFileWatchQuietEventArgs quiet)
                 {
@@ -181,7 +178,7 @@ public partial class MainWindow
                 OrphanPatchAutoStop.SetEnabled(NeonDataRoot, true);
                 OrphanPatchAutoStop.Observe(game, NeonDataRoot, modInventory!);
                 var backend = new RecordingOrphanBackend();
-                modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, backend, TimeSpan.Zero);
+                SetNeonOrphanProbe(backend);
                 var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var publish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 neonTestBeforeFullScanPublish = _ => { read.TrySetResult(); return publish.Task; };
@@ -369,7 +366,7 @@ public partial class MainWindow
                 AddMod(game, "HextechRunes");
                 AddMod(game, "LargeHealDisplayFix");
                 var backend = new RecordingOrphanBackend();
-                modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, backend, TimeSpan.Zero);
+                SetNeonOrphanProbe(backend);
                 OrphanPatchAutoStop.SetEnabled(NeonDataRoot, enabled);
                 await Select(game);
                 Check(backend.Scans == 0 && backend.Observations == 0, "directory selection did not enter orphan workflow");
@@ -455,7 +452,7 @@ public partial class MainWindow
                     if (entered.TrySetResult())
                         release.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
                 });
-                modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, backend, TimeSpan.Zero);
+                SetNeonOrphanProbe(backend);
                 Directory.Move(Path.Combine(game, "mods", "HextechRunes"), Path.Combine(parent, "removed-gate-" + recovery));
                 try
                 {
@@ -580,7 +577,7 @@ public partial class MainWindow
             await CheckWatcher(false);
             await CheckObservationGate(true);
             await CheckObservationGate(false);
-            modInventoryRefresh = null;
+            SetNeonOrphanProbe(null);
             foreach (string root in new[] { a, b })
             {
                 Check(ModManager.Scan(root).Issues.Count == 0 && Catalog.Scan(root).InventoryComplete,
@@ -598,7 +595,7 @@ public partial class MainWindow
             OrphanPatchAutoStop.SetEnabled(NeonDataRoot, true);
             OrphanPatchAutoStop.Observe(overlap, NeonDataRoot, modInventory!, true);
             var concurrentObserver = new RecordingOrphanBackend();
-            modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, concurrentObserver, TimeSpan.Zero);
+            SetNeonOrphanProbe(concurrentObserver);
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var allowPublish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             neonTestBeforeFullScanPublish = _ => { ready.TrySetResult(); return allowPublish.Task; };
@@ -623,7 +620,7 @@ public partial class MainWindow
             OrphanPatchAutoStop.SetEnabled(NeonDataRoot, true);
             OrphanPatchAutoStop.Observe(merged, NeonDataRoot, modInventory!, true);
             var combined = new RecordingOrphanBackend();
-            modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, combined, TimeSpan.Zero);
+            SetNeonOrphanProbe(combined);
             busy = true;
             try
             {
@@ -692,13 +689,14 @@ public partial class MainWindow
                 enteredRead.TrySetResult();
                 releaseRead.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
             });
-            modInventoryRefresh = new ModInventoryRefreshWorkflowService(NeonDataRoot, observer, TimeSpan.Zero);
+            SetNeonOrphanProbe(observer);
             try
             {
                 Directory.Move(Path.Combine(watched, "mods", "HextechRunes"), Path.Combine(parent, "removed-busy"));
                 await Until(() => enteredRead.Task.IsCompleted && oldQuiet.Task.IsCompleted && oldChange.Task.IsCompleted,
                     "native quiet read before observation");
-                Check(busy && modInventoryRefreshRunning, "old watcher workflow is physically reading");
+                Check(busy && activeNeonRequest?.Work.HasFlag(NeonScanWork.Watch) == true,
+                    "active Watch request owns its physical inventory read");
                 // Seed only the outgoing view's transient animation, independently of the A/B scan tests.
                 var view = neonWorkbenchView!;
                 view.BeginInFlightToggle("BusyWatch", "BusyWatch", true, false, "fixture pending");
