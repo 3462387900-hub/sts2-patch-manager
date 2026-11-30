@@ -17,7 +17,8 @@ $runRoot = Join-Path $OutputRoot ('发布-' + $version + '-' + [Guid]::NewGuid()
 $appFolder = Join-Path $runRoot ('尖塔修补站-v' + $version)
 $testRoot = Join-Path $runRoot '验证记录'
 New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
-dotnet publish (Join-Path $sourceRoot 'SpirePatch.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None "-p:InformationalVersion=$InformationalVersion" --artifacts-path (Join-Path $testRoot 'publish-build') -o $appFolder
+# Keep generated C# out of future SDK source globs when OutputRoot is inside the repository.
+dotnet publish (Join-Path $sourceRoot 'SpirePatch.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None "-p:InformationalVersion=$InformationalVersion" --artifacts-path (Join-Path $testRoot '.publish-build') -o $appFolder
 if ($LASTEXITCODE -ne 0) { throw '发布构建失败。' }
 # Any failing check can write startup-error.txt next to the binary.
 # Run all gates from the same isolated copy, leaving the publish output pristine.
