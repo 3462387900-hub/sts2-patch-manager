@@ -256,7 +256,7 @@ public partial class MainWindow
                 var oldHealth = lifecycleReport;
                 int recoveries = 0, reads = 0, readsAfterWrite = 0;
                 var view = neonWorkbenchView!;
-                int oldCacheRevision = (int)neonRecoveryRevision;
+                long oldCacheRevision = neonRecoveryRevision;
                 neonTestRecoveryStarted = root => { if (root == game) recoveries++; };
                 neonTestScanOverride = root =>
                 {
@@ -274,7 +274,7 @@ public partial class MainWindow
                 {
                     Directory.Move(Path.Combine(game, "mods", "HextechRunes"), Path.Combine(parent, "removed-" + Path.GetFileName(game)));
                     await Until(() => pendingNeonRequest?.Quiet != null, "native quiet behind busy owner");
-                    await RequestNeonWork(write ? NeonScanWork.Catalog : NeonScanWork.Health);
+                    await RequestNeonWork(NeonScanWork.Health);
                     Check(pendingNeonRequest?.Work.HasFlag(NeonScanWork.Catalog | NeonScanWork.Watch) == true,
                         "native Watch and catalog work merged before the queue drained");
                     busy = false;
@@ -317,6 +317,45 @@ public partial class MainWindow
                     busy = false;
                     neonTestRecoveryStarted = null;
                     neonTestScanOverride = null;
+                    SetNeonOrphanProbe(null);
+                }
+            }
+
+            async Task CheckQuietDispatchGeneration()
+            {
+                string game = CreateGame("QuietDispatchGeneration");
+                await Select(game);
+                var backend = new RecordingOrphanBackend();
+                SetNeonOrphanProbe(backend);
+                neonTestScanDelayMs = 300;
+                var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var publish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                neonTestBeforeFullScanPublish = _ => { read.TrySetResult(); return publish.Task; };
+                busy = true;
+                try
+                {
+                    File.WriteAllText(Path.Combine(game, "mods", "external.txt"), "native change");
+                    await Until(() => pendingNeonRequest?.Quiet != null, "original quiet queued");
+                    var quiet = pendingNeonRequest!.Quiet!;
+                    await RequestNeonWork(NeonScanWork.Catalog);
+                    // Invoke the posted drain synchronously up to its injected delay,
+                    // then advance the watcher before that drain can read the tree.
+                    busy = false;
+                    var drain = DrainNeonWorkAsync();
+                    Check(neonScanning, "merged work started before the generation advanced");
+                    modFileWatcher.SimulateBufferOverflowForTests(game);
+                    await read.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Check(modFileWatcher.ChangeVersion > quiet.Version && backend.Observations == 0,
+                        $"queued quiet did not observe a newer generation: quiet={quiet.Version}, current={modFileWatcher.ChangeVersion}, observations={backend.Observations}");
+                    publish.SetResult();
+                    await drain.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                finally
+                {
+                    busy = false;
+                    publish.TrySetResult();
+                    neonTestScanDelayMs = 0;
+                    neonTestBeforeFullScanPublish = null;
                     SetNeonOrphanProbe(null);
                 }
             }
@@ -383,6 +422,7 @@ public partial class MainWindow
             if (probe is null or "--probe-single-track") await CheckSingleTrack(write: false);
             if (probe is null or "--probe-postwrite-read") await CheckSingleTrack(write: true);
             if (probe is null or "--probe-preview-window") await CheckPreviewWindow();
+            if (probe is null or "--probe-quiet-generation") await CheckQuietDispatchGeneration();
             if (probe is null or "--probe-watch-hold") await CheckHeldWatch();
             if (probe is null or "--probe-covered-quiet") await CheckCoveredQuiet();
             if (probe is null or "--probe-local-recovery-lock") await CheckUnscopedRootOwner();

@@ -1295,7 +1295,8 @@ public partial class MainWindow
             bool readInventory = includeCatalog || covered == null;
             // A native quiet owns its own generation. Recovery may advance it, in
             // which case a later quiet will observe the new generation.
-            var quietStamp = NeonCaptureScanStamp(root);
+            var quietStamp = request.Quiet is { } quiet
+                ? new NeonScanStamp(root, quiet.Version, session.RootEpoch) : session;
             if (readInventory)
             {
                 if (observeQuiet)

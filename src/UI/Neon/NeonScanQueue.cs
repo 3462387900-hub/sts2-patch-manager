@@ -117,8 +117,7 @@ public partial class MainWindow
 
         if (candidates.Length == 0 || !Current()) return false;
         neonScanStageText = "发现可能失去对应 MOD 的独立修复补丁，等待文件操作结束并再次校验…";
-        await Task.Delay(neonFixtureDataRoot == null ? TimeSpan.FromMilliseconds(3500)
-            : neonTestOrphanDelay ?? TimeSpan.FromMilliseconds(3500));
+        await Task.Delay((neonFixtureDataRoot != null ? neonTestOrphanDelay : null) ?? TimeSpan.FromMilliseconds(3500));
         if (!Current()) return false;
         // A covered quiet normally needs no IO recovery. Only a candidate may open
         // this boundary, and a scan that already recovered must never recover twice.
