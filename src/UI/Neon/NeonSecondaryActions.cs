@@ -1242,7 +1242,7 @@ public partial class MainWindow
     internal async Task NeonLoadCoopPeerPathAsync(string path, string? displayLabel = null)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
+        if (NeonRejectBusyToggle("重新导入队友清单") || selectedInstallRoot == null || neonWorkbenchView == null) return;
         busy = true;
         try
         {
@@ -1268,7 +1268,7 @@ public partial class MainWindow
     async Task NeonRefreshCoopComparisonAsync()
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || coopPeer is not { } peer || neonWorkbenchView == null) return;
+        if (NeonRejectBusyToggle("重新刷新联机比对") || coopPeer is not { } peer || neonWorkbenchView == null) return;
         busy = true;
         try
         {
