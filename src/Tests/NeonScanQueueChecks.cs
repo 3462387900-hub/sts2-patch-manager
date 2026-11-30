@@ -171,28 +171,54 @@ public partial class MainWindow
                 await Until(() => activeNeonRequest == null && !neonRescanPending, "held quiet released");
             }
 
-            async Task CheckCoveredQuiet()
+            async Task CheckCoveredQuiet(bool warn = false)
             {
-                string game = CreateGame("CoveredQuiet");
+                string game = CreateGame(warn ? "CoveredQuietNotice" : "CoveredQuiet");
                 await Select(game);
                 OrphanPatchAutoStop.SetEnabled(NeonDataRoot, true);
                 OrphanPatchAutoStop.Observe(game, NeonDataRoot, modInventory!);
-                var backend = new RecordingOrphanBackend();
+                bool observed = false;
+                var backend = new RecordingOrphanBackend(beforeObservationReturns: () =>
+                {
+                    observed = true;
+                    if (warn) throw new InvalidOperationException("covered fixture observation failure");
+                });
                 SetNeonOrphanProbe(backend);
                 var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var publish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                neonTestHoldRescan = true;
                 neonTestBeforeFullScanPublish = _ => { read.TrySetResult(); return publish.Task; };
                 try
                 {
                     File.WriteAllText(Path.Combine(game, "mods", "external.txt"), "native change");
                     await Until(() => modInventoryDirty, "covered quiet change observed");
-                    Click("刷新扫描");
+                    var manual = RefreshNeonFullScanAndHealthAsync(includeLifecycle: true, userInitiated: true);
                     await Until(() => read.Task.IsCompleted && pendingNeonRequest?.Quiet != null, "covered quiet queued in full scan");
+                    publish.SetResult();
+                    await manual.WaitAsync(TimeSpan.FromSeconds(10));
+                    long before = neonSnapshotRequest;
+
+                    neonTestHoldRescan = false;
+                    await DrainNeonWorkAsync();
+                    await Until(() => !busy && activeNeonRequest == null && !neonRescanPending, "covered quiet drained");
+                    Check(observed && backend.Scans == 0 && backend.Reconciliations == 0 &&
+                        !transactionWriting && !modInventoryDirty && HasValidLifecycleReport,
+                        $"manual scan covered quiet; observations={backend.Observations} scans={backend.Scans} health={HasValidLifecycleReport}");
+                    long requests = neonSnapshotRequest - before;
+                    if (warn)
+                        Check(requests > 0 && orphanPatchNotice?.Contains("covered fixture observation failure") == true,
+                            $"covered quiet with warning still requests a projection; requests={requests}, notice={orphanPatchNotice}");
+                    else
+                        Check(requests == 0, $"covered quiet with no changes requests zero projections; requests={requests}");
                 }
-                finally { publish.TrySetResult(); neonTestBeforeFullScanPublish = null; }
-                await Until(() => !busy && activeNeonRequest == null && !neonRescanPending, "covered quiet drained");
-                Check(backend.Scans == 0 && !transactionWriting && !modInventoryDirty && HasValidLifecycleReport,
-                    $"manual scan covered quiet with no orphan work; old inventory workflow scans={backend.Scans} dirty={modInventoryDirty} health={HasValidLifecycleReport}");
+                finally
+                {
+                    publish.TrySetResult();
+                    neonTestBeforeFullScanPublish = null;
+                    neonTestHoldRescan = false;
+                    SetNeonOrphanProbe(null);
+                    NeonSchedulePendingRescan();
+                }
             }
 
             async Task CheckUnscopedRootOwner()
@@ -419,12 +445,63 @@ public partial class MainWindow
                 }
             }
 
+            async Task CheckCoopBusyFeedback()
+            {
+                await Select(a);
+                string peerPath = WriteFixtureCoopPeerSnapshot(NeonDataRoot, report!, modInventory!);
+                await NeonLoadCoopPeerPathAsync(peerPath, "fixture original peer");
+                var savedRows = coopRows;
+                string? savedLabel = neonCoopPeerLabel;
+                Check(savedRows != null && savedLabel == "fixture original peer", "fixture loaded a valid coop comparison");
+                var view = neonWorkbenchView!;
+
+                static bool HasAmberDot(DependencyObject node)
+                {
+                    if (node is System.Windows.Shapes.Ellipse dot && ReferenceEquals(dot.Fill, NeonPalette.ToastWarnDot))
+                        return true;
+                    for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                        if (HasAmberDot(VisualTreeHelper.GetChild(node, i))) return true;
+                    return false;
+                }
+
+                foreach (bool writing in new[] { false, true })
+                {
+                    foreach (bool refresh in new[] { false, true })
+                    {
+                        view.ClearToasts();
+                        busy = !writing;
+                        transactionWriting = writing;
+                        try
+                        {
+                            if (refresh) await NeonRefreshCoopComparisonAsync();
+                            else await NeonLoadCoopPeerPathAsync(peerPath, "fixture replacement peer");
+                            string toast = WorkbenchText(view.ToastRackControl);
+                            string cause = writing ? "正在写入文件" : "正在处理其他操作";
+                            string retry = refresh ? "重新刷新联机比对" : "重新导入队友清单";
+                            Check(HasAmberDot(view.ToastRackControl) && toast.Contains(cause) &&
+                                toast.Contains("完成后请" + retry) && ReferenceEquals(savedRows, coopRows) &&
+                                neonCoopPeerLabel == savedLabel && busy == !writing && transactionWriting == writing,
+                                $"coop occupied guard: refresh={refresh}, writing={writing}, amber={HasAmberDot(view.ToastRackControl)}, toast={toast}");
+                        }
+                        finally { transactionWriting = false; busy = false; }
+                    }
+                }
+                await NeonLoadCoopPeerPathAsync(peerPath, "fixture replacement peer");
+                Check(neonCoopPeerLabel == "fixture replacement peer" && !ReferenceEquals(savedRows, coopRows),
+                    "coop import applies when the user retries after the owner releases");
+                await NeonRefreshCoopComparisonAsync();
+                Check(WorkbenchText(view.ToastRackControl).Contains("已重新扫描本机并刷新联机差异比对"),
+                    "coop refresh completes after the owner releases");
+            }
+
             if (probe is null or "--probe-single-track") await CheckSingleTrack(write: false);
             if (probe is null or "--probe-postwrite-read") await CheckSingleTrack(write: true);
             if (probe is null or "--probe-preview-window") await CheckPreviewWindow();
             if (probe is null or "--probe-quiet-generation") await CheckQuietDispatchGeneration();
             if (probe is null or "--probe-watch-hold") await CheckHeldWatch();
             if (probe is null or "--probe-covered-quiet") await CheckCoveredQuiet();
+            if (probe is null or "--probe-covered-notice") await CheckCoveredQuiet(warn: true);
+            if (probe is null or "--probe-coop-busy") await CheckCoopBusyFeedback();
             if (probe is null or "--probe-local-recovery-lock") await CheckUnscopedRootOwner();
             if (probe != null) return;
 
