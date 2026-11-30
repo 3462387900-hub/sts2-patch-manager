@@ -1400,9 +1400,15 @@ public partial class MainWindow
             .Single(b => (b.Content?.ToString() ?? "").Contains("确认批量停用"));
         async Task ReopenBatchAsync()
         {
+            for (int i = 0; i < 120 && (ToggleWorkPending() || modInventoryDirty); i++) await Task.Delay(40);
+            await Idle();
+            Check(!ToggleWorkPending() && !modInventoryDirty && !view.IsModalOpen,
+                "重新打开批量停用前，同根扫描与 Watch 已结束；" + ToggleState());
             Click(Descendants<Button>(view.BatchDockControl).Single(b => Equals(b.Content, "批量停用")));
             for (int i = 0; i < 120 && (!view.IsModalOpen || busy); i++) await Task.Delay(40);
             await Idle();
+            Check(view.IsModalOpen && !busy && ConfirmBatch() is { IsVisible: true, IsEnabled: true },
+                "重新打开的是可确认的批量停用预览；" + ToggleState());
         }
         var batchFolders = modInventory!.Mods.Where(m => batchTargetIds.Contains(m.Id)).Select(m => m.Folder).ToArray();
         var originals = batchFolders.ToDictionary(folder => folder, ModManager.FileSnapshot);
@@ -1457,7 +1463,7 @@ public partial class MainWindow
         for (int i = 0; i < 160 && (busy || transactionWriting || view.IsModalOpen || modInventoryRefreshRunning); i++) await Task.Delay(50);
         await Idle();
 
-        var postBatchMods = ModManager.Scan(halfFixture).Mods;
+        var postBatchMods = await Task.Run(() => ModManager.Scan(halfFixture).Mods);
         Check(!postBatchMods.Single(m => m.Id == "intentgraph2").Enabled &&
               !postBatchMods.Single(m => m.Id == "Act4FinalAscent").Enabled &&
               !view.IsBatchDockOpen,
