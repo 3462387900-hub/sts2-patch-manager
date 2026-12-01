@@ -1100,6 +1100,7 @@ public partial class MainWindow
             var e3 = z.CreateEntry("EvilMod/run.bat");
             using (var w = new StreamWriter(e3.Open())) w.Write("echo bad");
         }
+        await SettleToggleWorkAsync();
         await NeonPreviewLocalZipImportAsync(badZip);
         await Idle();
         string badZipModalText = AllText(view.ModalBackdropControl);

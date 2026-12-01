@@ -163,7 +163,8 @@ public partial class App : Application
                 await window.CaptureNeonMotionAsync(e.Args[1], e.Args[2],
                     stretchTabForProbe: e.Args.Contains("--probe-stretched-motion"),
                     stallCloseForProbe: e.Args.Contains("--probe-close-stall"),
-                    shortCloseForProbe: e.Args.Contains("--probe-close-short-slide"));
+                    shortCloseForProbe: e.Args.Contains("--probe-close-short-slide"),
+                    disableCloseForProbe: e.Args.Contains("--probe-close-no-animation"));
                 await ShutdownNeonCheckAsync(0);
                 return;
             }
