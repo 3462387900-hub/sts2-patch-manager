@@ -82,7 +82,7 @@ public partial class MainWindow
 
     ModInventory ReadNeonQueueInventory(string root, IModInventoryRefreshBackend? fixtureBackend) =>
         neonFixtureDataRoot != null && neonTestScanOverride is { } scan
-            ? scan(root) : fixtureBackend?.Scan(root) ?? ModManager.Scan(root);
+            ? scan(root) : fixtureBackend?.Scan(root) ?? ModManager.Scan(root, NeonDataRoot);
 
     void NeonReportOrphanNotice(string notice, NeonTone tone)
     {

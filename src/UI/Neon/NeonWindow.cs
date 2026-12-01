@@ -111,7 +111,7 @@ public partial class MainWindow
         try
         {
             var inventory = await Task.Run(() => WithNeonRecoveryIo(root, () =>
-                neonTestScanOverride != null ? neonTestScanOverride(root) : ModManager.Scan(root)));
+                neonTestScanOverride != null ? neonTestScanOverride(root) : ModManager.Scan(root, NeonDataRoot)));
             published = NeonTryPublishInventory(stamp, inventory);
         }
         catch (Exception error)
@@ -133,6 +133,7 @@ public partial class MainWindow
 
     const string NeonZipRecoveryKind = "本地 ZIP 安装";
     const string NeonUpdateRecoveryKind = "在线 MOD 更新";
+    const string NeonSnapshotRecoveryKind = "MOD 环境快照恢复";
     internal sealed record NeonRecoveryStatus(string Operation, string LogDirectory, string? FailureReason)
     {
         public bool Blocked => FailureReason != null;
@@ -180,7 +181,12 @@ public partial class MainWindow
 
     bool NeonRecoveryChecked(string root) =>
         neonRecoveryStates.TryGetValue(root, out var state) &&
-        state.ContainsKey(NeonZipRecoveryKind) && state.ContainsKey(NeonUpdateRecoveryKind);
+        state.ContainsKey(NeonZipRecoveryKind) && state.ContainsKey(NeonUpdateRecoveryKind) &&
+        state.ContainsKey(NeonSnapshotRecoveryKind);
+
+    bool NeonSnapshotRecoveryBlocked(string root) =>
+        neonRecoveryStates.TryGetValue(root, out var state) &&
+        state.TryGetValue(NeonSnapshotRecoveryKind, out var snapshot) && snapshot.Blocked;
 
     bool NeonRecoveryBlocked(string root) =>
         neonRecoveryStates.TryGetValue(root, out var state) && state.Values.Any(s => s.Blocked);
@@ -206,6 +212,22 @@ public partial class MainWindow
             return false;
         }
         return true;
+    }
+
+    void InvalidateNeonRecoveredEnvironment(string reason)
+    {
+        modSourceCheckWorkflow?.InvalidateAll();
+        InvalidateNeonRecoveryCache();
+        modInventoryDirty = true;
+        report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; modTogglePreview = null;
+        InvalidateLifecycle(reason);
+    }
+
+    void PublishNeonSnapshotRecovery(string notice)
+    {
+        InvalidateNeonRecoveredEnvironment("MOD 环境快照已回滚，旧的补丁健康及来源结论已失效。");
+        RecordNeonActivity("restore", notice);
+        neonWorkbenchView?.ShowToast(notice, NeonTone.Amber);
     }
 
     async Task NeonRecoverTransactionsAsync(string root)
@@ -243,11 +265,9 @@ public partial class MainWindow
                 NeonModUpdateApplyService().RecoverPendingTransactions(root)));
             if (recovery.ChangedTargetOrCleanedTransaction && SameNeonSession(owner))
             {
-                modSourceCheckWorkflow?.InvalidateAll();
-                InvalidateNeonRecoveryCache();
-                modInventoryDirty = true;
-                report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; modTogglePreview = null;
-                InvalidateLifecycle("在线 MOD 事务已恢复，旧的健康及来源结论已失效。");
+                InvalidateNeonRecoveredEnvironment("在线 MOD 事务已恢复，旧的健康及来源结论已失效。");
+                if (recovery.RecoveredCount > 0)
+                    RecordNeonActivity("restore", "在线 MOD 更新中断已自动回滚，旧的补丁健康结论已失效。");
             }
             return recovery.HasPendingRecovery
                 ? string.Join("\n", recovery.Items.Where(i => i.Pending).Select(i =>
@@ -255,6 +275,22 @@ public partial class MainWindow
                 : null;
         });
         if (SameNeonSession(owner)) NeonRecordRecoveryStatus(root, updateStatus);
+
+        string dataRoot = NeonDataRoot;
+        string? snapshotNotice = null;
+        var snapshotStatus = await NeonRunRecoveryStepAsync(NeonSnapshotRecoveryKind,
+            Path.Combine(root, ModEnvironmentSnapshots.RestoreStageFolder), () => Task.Run(() =>
+                GameEnvironment.WithLock<string?>(root, () =>
+                {
+                    try { ModEnvironmentSnapshots.RecoverInterrupted(root, dataRoot); }
+                    finally { snapshotNotice = ModEnvironmentSnapshots.TakeRecoveryNotice(root); }
+                    return null;
+                })));
+        if (SameNeonSession(owner))
+        {
+            NeonRecordRecoveryStatus(root, snapshotStatus);
+            if (snapshotNotice != null) PublishNeonSnapshotRecovery(snapshotNotice);
+        }
         if (SameNeonSession(owner) && NeonRecoveryBlocked(root))
             InvalidateLifecycle("存在未解决的事务恢复异常，暂停文件写入与健康确认。");
         }
@@ -1307,7 +1343,7 @@ public partial class MainWindow
                 }
                 await NeonRecoverTransactionsAsync(root);
             }
-            if (neonWindowClosing || !SameNeonSession(session)) return;
+            if (neonWindowClosing || !SameNeonSession(session) || NeonSnapshotRecoveryBlocked(root)) return;
 
             epoch = lifecycleEpoch;
             var scanStamp = NeonCaptureScanStamp(root);
@@ -1321,8 +1357,8 @@ public partial class MainWindow
             {
                 githubDiscovery?.ClearCache();
                 modSourceCheckWorkflow?.InvalidateAll();
-                if (ModEnvironmentSnapshots.TakeRecoveryNotice() is { } recoveryNotice)
-                    neonWorkbenchView?.ShowToast(recoveryNotice, NeonTone.Amber);
+                if (ModEnvironmentSnapshots.TakeRecoveryNotice(root) is { } recoveryNotice)
+                    PublishNeonSnapshotRecovery(recoveryNotice);
             }
 
             long recoveryRevisionBeforeObservation = neonRecoveryRevision;
@@ -1378,7 +1414,7 @@ public partial class MainWindow
                 RefreshNeonWorkbench(preserveViewport: true);
 
                 if (neonFixtureDataRoot != null && neonTestBeforeHistory != null) await neonTestBeforeHistory();
-                var hist = await Task.Run(() => WithNeonRecoveryIo(root, () => ModHistory.CompareAndStore(root, dataRoot), neonTestHistoryContended));
+                var hist = await Task.Run(() => WithNeonRecoveryIo(root, () => ModHistory.CompareAndStore(root, dataRoot, dataRoot), neonTestHistoryContended));
                 if (epoch != lifecycleEpoch || !NeonScanStampCurrent(scanStamp))
                 {
                     NeonRejectStaleScan(scanStamp);
@@ -1770,7 +1806,7 @@ public partial class MainWindow
         {
             freshInventory = await Task.Run(() => neonTestScanOverride != null
                 ? neonTestScanOverride(plan.Root)
-                : ModManager.Scan(plan.Root));
+                : ModManager.Scan(plan.Root, NeonDataRoot));
             if (!NeonTryPublishInventory(postApplyStamp, freshInventory))
                 throw new InvalidOperationException("扫描期间目录或文件监测世代变化，已安排重新扫描。");
         }
@@ -1968,7 +2004,7 @@ public partial class MainWindow
             {
                 var proof = item.Evidence ?? throw new InvalidOperationException("缺少可审核的上游修复证据，请重新预览。");
                 if (proof.ReviewStatus != "approved" || proof.Decision is not ("fixed_upstream" or "incompatible") ||
-                    !PatchLifecycle.MatchesEvidence(plan.Root, ModManager.Scan(plan.Root), proof))
+                    !PatchLifecycle.MatchesEvidence(plan.Root, ModManager.Scan(plan.Root, NeonDataRoot), proof))
                     throw new InvalidOperationException("原 MOD 的文件指纹在预览后发生变化，请重新扫描并核对。");
                 ModManager.Apply(plan);
                 return true;

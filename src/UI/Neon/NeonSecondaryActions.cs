@@ -46,7 +46,7 @@ public partial class MainWindow
     }
 
     ModEnvironmentSnapshotWorkflowService NeonSnapshotWorkflow(string root) =>
-        new(root, NeonDataRoot, invalidateCaches: ids =>
+        new(root, NeonDataRoot, scanInventory: path => ModManager.Scan(path, NeonDataRoot), invalidateCaches: ids =>
         {
             try
             {
@@ -451,7 +451,7 @@ public partial class MainWindow
             var stamp = NeonCaptureScanStamp(preview.Root);
             var definitions = sourceCurrent && onlineCatalog != null ? onlineCatalog.Patches : Catalog.Bundled;
             string? revision = sourceCurrent ? onlineCatalog?.Commit : null;
-            var scanned = await Task.Run(() => (Inventory: ModManager.Scan(preview.Root),
+            var scanned = await Task.Run(() => (Inventory: ModManager.Scan(preview.Root, NeonDataRoot),
                 Report: Catalog.Scan(preview.Root, definitions, revision)));
             NeonTryPublishInventory(stamp, scanned.Inventory, () =>
             {

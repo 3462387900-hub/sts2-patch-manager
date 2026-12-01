@@ -46,12 +46,21 @@ internal static class ModEnvironmentSnapshots
     const long MaxBytes = 30L * 1024 * 1024 * 1024;
     const long MaxMetadataBytes = 32L * 1024 * 1024;
     const string SnapshotFolder = "MOD环境快照";
-    const string RestoreStageFolder = "尖塔修补站_环境恢复暂存";
+    internal const string RestoreStageFolder = "尖塔修补站_环境恢复暂存";
     static readonly Regex IdPattern = new(@"\A[0-9a-f]{32}\z", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex HashPattern = new(@"\A[0-9a-f]{64}\z", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
-    static string? recoveryNotice;
-    internal static string? TakeRecoveryNotice() => Interlocked.Exchange(ref recoveryNotice, null);
+    sealed record RecoveryNotice(string Root, string Message);
+    static RecoveryNotice? recoveryNotice;
+    internal static string? TakeRecoveryNotice() => Interlocked.Exchange(ref recoveryNotice, null)?.Message;
+
+    internal static string? TakeRecoveryNotice(string root)
+    {
+        var notice = Volatile.Read(ref recoveryNotice);
+        return notice != null && string.Equals(notice.Root, root, StringComparison.OrdinalIgnoreCase) &&
+            ReferenceEquals(Interlocked.CompareExchange(ref recoveryNotice, null, notice), notice)
+            ? notice.Message : null;
+    }
 
     sealed record TreeScan(
         string Name, bool Present,
@@ -635,6 +644,11 @@ internal static class ModEnvironmentSnapshots
     {
         var safety = ReadSnapshot(root, dataRoot, safetySnapshotId, out var folder);
         VerifySnapshotPayload(folder, safety);
+        VerifyRestoredTrees(root, safety);
+    }
+
+    static void VerifyRestoredTrees(string root, ModEnvironmentSnapshot safety)
+    {
         foreach (var expected in SnapshotTrees(safety))
         {
             var actual = ScanTree(root, expected.Name);
@@ -648,6 +662,9 @@ internal static class ModEnvironmentSnapshots
         if (GameEnvironment.Running(root))
             throw new InvalidOperationException("检测到上次 MOD 环境恢复未完成。请先退出游戏，再重新打开管理器执行自动回滚。");
 
+        // Prove the journal still has a usable safety snapshot before relocating a live tree.
+        var safety = ReadSnapshot(root, dataRoot, journal.SafetySnapshotId, out var folder);
+        VerifySnapshotPayload(folder, safety);
         string previousRoot = BundleInstaller.Child(stageRoot, "previous");
         string nextRoot = BundleInstaller.Child(stageRoot, "next");
         string[] trees = ["mods", "disabled"];
@@ -694,7 +711,7 @@ internal static class ModEnvironmentSnapshots
             }
         }
 
-        VerifySafetySnapshot(root, dataRoot, journal.SafetySnapshotId);
+        VerifyRestoredTrees(root, safety);
         WriteRestoreJournal(stageRoot, journal with { Status = "rolled-back" });
         TryDeleteTree(stageRoot);
         if (Directory.Exists(stageRoot))
@@ -739,8 +756,8 @@ internal static class ModEnvironmentSnapshots
                 try
                 {
                     RecoverStage(root, dataRoot, stageRoot, journal);
-                    Interlocked.Exchange(ref recoveryNotice,
-                        "检测到上次 MOD 环境恢复中断，已自动回滚到恢复前环境。");
+                    Interlocked.Exchange(ref recoveryNotice, new RecoveryNotice(root,
+                        "检测到上次 MOD 环境恢复中断，已自动回滚到恢复前环境。"));
                 }
                 catch (Exception error)
                 {

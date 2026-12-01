@@ -23,10 +23,10 @@ internal static class ModHistory
   string key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToLowerInvariant())));
   return BundleInstaller.Child(Path.GetFullPath(dataRoot),"MOD更新历史/"+key+".json");
  }
- internal static ModBaseline Capture(string root)
+ internal static ModBaseline Capture(string root, string? recoveryDataRoot=null)
  {
   root=GameEnvironment.Root(root);
-  var inventory=ModManager.Scan(root);
+  var inventory=ModManager.Scan(root,recoveryDataRoot);
   if(inventory.Issues.Count>0)throw new InvalidDataException("模组清单存在问题，不能记录更新历史："+string.Join("；",inventory.Issues.Take(3)));
   var files=new List<ModBaselineFile>();
   var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -101,12 +101,12 @@ internal static class ModHistory
    return true;
   });
  }
- internal static ModHistoryResult CompareAndStore(string root,string dataRoot)
+ internal static ModHistoryResult CompareAndStore(string root,string dataRoot,string? recoveryDataRoot=null)
  {
   root=GameEnvironment.Root(root);
   return GameEnvironment.WithLock<ModHistoryResult>(root,()=>
   {
-   var current=Capture(root);
+   var current=Capture(root,recoveryDataRoot);
    string path=HistoryPath(root,dataRoot);
    var previous=Read(root,path);
    var changes=new List<ModBaselineChange>();

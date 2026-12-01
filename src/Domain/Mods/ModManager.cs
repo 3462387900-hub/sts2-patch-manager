@@ -78,10 +78,11 @@ public static class ModManager
   var actual=Snapshot(directory);return actual.Count==expected.Count&&actual.All(f=>expected.TryGetValue(f.Key,out var hash)&&hash==f.Value);
  }
  public static string[] DisabledIds(string root)=>Stored(root).Select(x=>x.Record.ModId).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
- public static ModInventory Scan(string path)
+ public static ModInventory Scan(string path) => Scan(path, null);
+ public static ModInventory Scan(string path, string? dataRoot = null)
  {
   string root=GameEnvironment.Root(path);
-   ModEnvironmentSnapshots.RecoverInterrupted(root,Path.Combine(AppContext.BaseDirectory,"数据"));
+   ModEnvironmentSnapshots.RecoverInterrupted(root,dataRoot??Path.Combine(AppContext.BaseDirectory,"数据"));
    var mods=new List<ManagedMod>();var issues=new List<string>();
   void Read(string directory,bool enabled,string? slot=null,string? original=null){
    try{foreach(var file in Files(directory).Where(f=>f.EndsWith(".json",StringComparison.OrdinalIgnoreCase))){try{var mod=ReadManifest(file,enabled,slot,original);if(mod!=null)mods.Add(mod);}catch(Exception e)when(e is InvalidDataException or IOException or JsonException or InvalidOperationException or UnauthorizedAccessException){issues.Add("无法核对清单 "+file+"："+e.Message);}}}
