@@ -235,7 +235,10 @@ public partial class MainWindow
         using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string root = selectedInstallRoot;
+        if (!NeonCanWrite(root)) return;
+        var stamp = NeonCaptureScanStamp(root);
         bool running = await CheckGameRunningOffUiAsync(root);
+        if (busy || transactionWriting || !SameNeonSession(stamp) || !NeonCanWrite(root)) return;
         bool isFixture = neonFixtureRoot != null &&
             root.Equals(neonFixtureRoot, StringComparison.OrdinalIgnoreCase) &&
             File.Exists(Path.Combine(root, ".spirepatch-fixture")) &&
@@ -432,7 +435,7 @@ public partial class MainWindow
     async Task NeonConfirmPatchTransactionAsync(InstallResult preview)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || preparedPackage == null || !NeonCanWrite(preview.Root)) return;
+        if (busy || transactionWriting || !NeonCanWrite(preview.Root) || preparedPackage == null) return;
         bool undo = preview.Mode == "RollbackPreview";
         busy = true;
         transactionWriting = true;
@@ -506,6 +509,7 @@ public partial class MainWindow
         using var ioScope = CoordinateNeonRootIo();
         if (selectedInstallRoot == null || busy || transactionWriting) return;
         string root = selectedInstallRoot;
+        if (!NeonCanWrite(root)) return;
         busy = true;
         try
         {

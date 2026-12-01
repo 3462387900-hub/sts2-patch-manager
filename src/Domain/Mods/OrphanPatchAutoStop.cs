@@ -129,7 +129,7 @@ internal static class OrphanPatchAutoStop
   root=GameEnvironment.Root(root);
   if(fixture&&!Fixture(root))throw new InvalidOperationException("自动停用隔离验证只能用于专用模拟游戏目录。");
   return GameEnvironment.WithLock(root,()=>{
-   var inventory=ModManager.Scan(root);
+   var inventory=ModManager.Scan(root,dataRoot);
    if(inventory.Issues.Count>0)throw new InvalidDataException("模组清单存在问题，已停止自动停用。");
    var previous=Read(root,dataRoot);
    if(previous==null){Save(root,dataRoot,inventory);return OrphanPatchOutcome.Empty(inventory);}
@@ -142,7 +142,7 @@ internal static class OrphanPatchAutoStop
    foreach(var candidate in candidates)
    {
     // Rescan before EACH action: the user may re-add a target while updating files.
-    inventory=ModManager.Scan(root);
+    inventory=ModManager.Scan(root,dataRoot);
     if(inventory.Issues.Count>0){skipped.Add("扫描不完整，停止剩余自动操作。");break;}
     if(!Candidates(previous,inventory).Any(x=>x.PatchId.Equals(candidate.PatchId,StringComparison.OrdinalIgnoreCase)))
      continue;
@@ -164,7 +164,7 @@ internal static class OrphanPatchAutoStop
      skipped.Add(candidate.PatchName+"：未能安全停用（"+e.Message+"）。");
     }
    }
-   inventory=ModManager.Scan(root);
+   inventory=ModManager.Scan(root,dataRoot);
    if(inventory.Issues.Count==0&&skipped.Count==0)Save(root,dataRoot,inventory);
    return new(stopped.ToArray(),skipped.ToArray(),inventory);
   });

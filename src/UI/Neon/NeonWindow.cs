@@ -112,6 +112,8 @@ public partial class MainWindow
         {
             var inventory = await Task.Run(() => WithNeonRecoveryIo(root, () =>
                 neonTestScanOverride != null ? neonTestScanOverride(root) : ModManager.Scan(root, NeonDataRoot)));
+            if (ModEnvironmentSnapshots.TakeRecoveryNotice(root) is { } recoveryNotice && SameNeonSession(stamp))
+                PublishNeonSnapshotRecovery(recoveryNotice);
             published = NeonTryPublishInventory(stamp, inventory);
         }
         catch (Exception error)
@@ -913,7 +915,7 @@ public partial class MainWindow
         using var ioScope = CoordinateNeonRootIo();
         using var session = previewSession ?? NeonCreatePreviewSession(() => NeonDiscardUpdateStaging(applyPreview));
         NeonDetachPreview(session);
-        if (busy || transactionWriting || neonWorkbenchView == null || modInventoryDirty || !NeonCanWrite(root)) return;
+        if (busy || transactionWriting || neonWorkbenchView == null || !NeonCanWrite(root) || modInventoryDirty) return;
         neonLastWriteReceipt = null;
         busy = true;
         transactionWriting = true;

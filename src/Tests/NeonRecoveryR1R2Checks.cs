@@ -9,13 +9,38 @@ namespace SpirePatch;
 
 internal static class NeonRecoveryR1R2Checks
 {
-    const string StageFolder = "尖塔修补站_环境恢复暂存";
+    const string StageFolder = ModEnvironmentSnapshots.RestoreStageFolder;
     internal sealed record Fixture(string Kind, int StagePid, string Home, string A, string B,
-        string DataRoot, string Transaction, string OriginalDllHash, string SafetyId, string TargetId,
+        string DataRoot, string Transaction, string OriginalDllHash, Dictionary<string, string> OriginalHashes,
+        string SafetyId, string TargetId,
         ManagedMod Mod, ModTogglePlan Toggle, ModEnvironmentSnapshotPreview Restore);
     static string FixturePath(string home) => Path.Combine(home, "fixture.json");
-    internal static Fixture Load(string home) =>
-        JsonSerializer.Deserialize<Fixture>(File.ReadAllText(FixturePath(home)))!;
+    internal static Fixture Load(string home)
+    {
+        home = Path.GetFullPath(home);
+        GameEnvironment.NoLinks(home);
+        var fixture = JsonSerializer.Deserialize<Fixture>(File.ReadAllText(FixturePath(home))) ??
+            throw new InvalidDataException("Missing recovery fixture metadata.");
+        string a = Path.Combine(home, "A"), b = Path.Combine(home, "B"), data = Path.Combine(home, "data");
+        string parent = fixture.Kind.StartsWith("r2", StringComparison.Ordinal)
+            ? Path.Combine(a, StageFolder) : Path.Combine(data, "MOD更新事务");
+        if (fixture.Home != home || fixture.A != a || fixture.B != b || fixture.DataRoot != data ||
+            fixture.Mod.Folder != Path.Combine(a, "mods", "Writer") || fixture.Toggle.Root != a ||
+            Path.GetDirectoryName(fixture.Transaction) != parent ||
+            !Guid.TryParseExact(Path.GetFileName(fixture.Transaction), "N", out _) ||
+            GameEnvironment.LoadRoot(Path.Combine(data, "偏好.json")) != a || UiThemes.Load(data) != UiThemes.Neon)
+            throw new InvalidDataException("Recovery fixture paths or preferences do not match the staged case.");
+        foreach (string root in new[] { a, b })
+        {
+            GameEnvironment.NoLinks(root);
+            if (!File.Exists(Path.Combine(root, ".spirepatch-fixture")) ||
+                new FileInfo(Path.Combine(root, "SlayTheSpire2.exe")).Length != 0)
+                throw new InvalidDataException("Cold recovery is only available for isolated fixture games.");
+        }
+        GameEnvironment.NoLinks(data);
+        GameEnvironment.NoLinks(fixture.Transaction);
+        return fixture;
+    }
 
     internal static void Stage(string home, string kind)
     {
@@ -31,9 +56,10 @@ internal static class NeonRecoveryR1R2Checks
         UiThemes.Save(data, UiThemes.Neon);
 
         var mod = ModManager.Scan(a).Mods.Single();
-        var toggle = ModManager.Preview(a, mod.Folder, false);
         var target = ModEnvironmentSnapshots.Create(a, data, "目标快照");
         File.WriteAllText(Path.Combine(mod.Folder, "Writer.dll"), "original payload");
+        var toggle = ModManager.Preview(a, mod.Folder, false);
+        var originalHashes = ModManager.FileSnapshot(mod.Folder);
         var safety = ModEnvironmentSnapshots.Create(a, data, "恢复前自动保护");
         var restore = ModEnvironmentSnapshots.PreviewRestore(a, data, target.Id);
         string originalHash = Catalog.Hash(Path.Combine(mod.Folder, "Writer.dll"));
@@ -54,7 +80,7 @@ internal static class NeonRecoveryR1R2Checks
             string prefix = Path.Combine(a, "mods", ".spirepatch-update-" + id);
             var journal = new ModUpdateApplyTransactionJournal(1, id, a, mod.Id, mod.Folder,
                 transaction, backup, stage, payload, prefix + ".prepared", prefix + ".previous",
-                "Committing", "1.0", "2.0", ModManager.FileSnapshot(mod.Folder),
+                "Committing", "1.0", "2.0", originalHashes,
                 ModManager.FileSnapshot(payload), DateTimeOffset.UtcNow);
             File.WriteAllText(Path.Combine(transaction, "transaction.json"), JsonSerializer.Serialize(journal));
             Directory.Move(mod.Folder, journal.PreviousDirectory);
@@ -77,7 +103,7 @@ internal static class NeonRecoveryR1R2Checks
             if (kind == "r2-b") File.WriteAllText(Path.Combine(a, "mods"), "conflicting file");
         }
         File.WriteAllText(FixturePath(home), JsonSerializer.Serialize(new Fixture(kind, Environment.ProcessId,
-            home, a, b, data, transaction, originalHash, safety.Id, target.Id, mod, toggle, restore)));
+            home, a, b, data, transaction, originalHash, originalHashes, safety.Id, target.Id, mod, toggle, restore)));
         File.WriteAllText(Path.Combine(home, "stage.txt"), $"pid={Environment.ProcessId}; {kind}; {transaction}");
 
         string MakeGame(string name)
@@ -152,7 +178,15 @@ public partial class MainWindow
             File.WriteAllLines(Path.Combine(fixture.Home, "result.txt"), results);
             if (!ok) throw new InvalidOperationException(label);
         }
-        async Task WaitForQueue()
+        bool OriginalModRestored()
+        {
+            var hashes = ModManager.FileSnapshot(fixture.Mod.Folder);
+            return Catalog.Hash(Path.Combine(fixture.Mod.Folder, "Writer.dll")) == fixture.OriginalDllHash &&
+                hashes.Count == fixture.OriginalHashes.Count &&
+                fixture.OriginalHashes.All(file => hashes.TryGetValue(file.Key, out var hash) && hash == file.Value);
+        }
+
+        async Task WaitForQueue(Func<bool>? completed = null)
         {
             var timer = Stopwatch.StartNew();
             do
@@ -161,7 +195,8 @@ public partial class MainWindow
                 await Dispatcher.InvokeAsync(() => {}, DispatcherPriority.ApplicationIdle);
                 if (timer.Elapsed > TimeSpan.FromSeconds(15))
                     throw new TimeoutException($"Cold recovery queue did not settle: busy={busy}, pending={pendingNeonRequest}, active={activeNeonRequest}");
-            } while (busy || transactionWriting || activeNeonRequest != null || neonRescanPending);
+            } while (busy || transactionWriting || activeNeonRequest != null || neonRescanPending ||
+                (completed != null && !completed()));
         }
         Check(EnvironmentSession.LoadRememberedRoot() == root && UiThemes.IsNeon &&
             Environment.ProcessId != fixture.StagePid && NeonDataRoot == fixture.DataRoot,
@@ -181,13 +216,15 @@ public partial class MainWindow
             }
             else
             {
-                Check(Catalog.Hash(Path.Combine(fixture.Mod.Folder, "Writer.dll")) == fixture.OriginalDllHash &&
-                    !Directory.Exists(fixture.Transaction) && NeonCanWrite(root),
+                Check(OriginalModRestored() && !Directory.Exists(fixture.Transaction) && NeonCanWrite(root),
                     "cold rollback restored the original SHA-256, removed the transaction and authorized writes");
                 if (snapshot)
+                {
                     Check(neonActivityLog.Any(x => x.Text.Contains("已自动回滚")) &&
                         VisualText(neonWorkbenchView!.ToastRackControl).Contains("已自动回滚"),
                         "snapshot rollback emitted a toast and an activity entry");
+                    await CheckNativeWatchRecovery();
+                }
                 else
                     Check(neonActivityLog.Any(x => x.Text.Contains("在线 MOD 更新中断已自动回滚") &&
                         x.Text.Contains("健康结论已失效")), "update rollback explicitly invalidated pre-recovery health");
@@ -242,14 +279,33 @@ public partial class MainWindow
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true, userInitiated: true);
         await WaitForQueue();
         Check(NeonCanWrite(root) && !neonWorkbenchView!.RecoveryWarningVisible &&
-            !Directory.Exists(fixture.Transaction) && Catalog.Hash(Path.Combine(fixture.Mod.Folder, "Writer.dll")) == fixture.OriginalDllHash,
+            !Directory.Exists(fixture.Transaction) && OriginalModRestored(),
             "manual scan repaired the block, withdrew the warning and restored the original SHA-256");
+
+        async Task CheckNativeWatchRecovery()
+        {
+            int notices = neonActivityLog.Count(x => x.Text.Contains("已自动回滚"));
+            string id = Guid.NewGuid().ToString("N");
+            string stage = Path.Combine(root, ModEnvironmentSnapshots.RestoreStageFolder, id);
+            GameEnvironment.WithLock(root, () =>
+            {
+                string previous = Directory.CreateDirectory(Path.Combine(stage, "previous")).FullName;
+                ModEnvironmentSnapshots.WriteRestoreJournal(stage, new(1, root, id, fixture.TargetId,
+                    fixture.SafetyId, true, false, true, false, "old-moved-mods", DateTimeOffset.UtcNow));
+                Directory.Move(Path.Combine(root, "mods"), Path.Combine(previous, "mods"));
+                return true;
+            });
+            await WaitForQueue(() => !Directory.Exists(stage));
+            Check(OriginalModRestored() && NeonCanWrite(root) &&
+                neonActivityLog.Count(x => x.Text.Contains("已自动回滚")) == notices + 1,
+                "native Watch recovered the second real snapshot journal and emitted its own notice");
+        }
 
         async Task CheckWriteEntries()
         {
             string AllBytes() => string.Join("\n", new[] {root, fixture.DataRoot}.SelectMany(dir =>
-                Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)).OrderBy(p => p, StringComparer.Ordinal)
-                .Select(path => path + ":" + Catalog.Hash(path)));
+                Directory.EnumerateFileSystemEntries(dir, "*", SearchOption.AllDirectories)).OrderBy(p => p, StringComparer.Ordinal)
+                .Select(path => path + ":" + (Directory.Exists(path) ? "directory" : Catalog.Hash(path))));
             string before = AllBytes();
             var view = neonWorkbenchView!;
             var batch = new ModToggleBatchPreview(root, false, 1, [], [new(fixture.Mod, false)], false, "");
@@ -262,7 +318,13 @@ public partial class MainWindow
                 ("退役补丁", () => NeonConfirmRetirePatchAsync(fixture.Toggle, null!)),
                 ("ZIP 导入", () => NeonPreviewLocalZipImportAsync(Path.Combine(fixture.Home, "unused.zip"))),
                 ("ZIP 确认", () => NeonConfirmLocalZipImportAsync(root, NeonLocalZipSession(), null!, () => throw new InvalidOperationException("gate bypass"))),
-                ("在线更新", () => NeonStageAndPreviewModUpdateAsync(root, fixture.Mod, null!, null)),
+                ("在线更新准备", () => NeonStageAndPreviewModUpdateAsync(root, fixture.Mod, null!, null)),
+                ("在线更新确认", () => NeonConfirmStagedModUpdateAsync(root, fixture.Mod, null!, null!, null!,
+                    NeonCreatePreviewSession(() => {}))),
+                ("补丁安装或回滚", () => NeonConfirmPatchTransactionAsync(new(false, "RollbackPreview", root, "", "", "", "", [], 0))),
+                ("联机对齐", () => NeonConfirmCoopApplyAsync(null!)),
+                ("恢复 MOD 备份", () => NeonConfirmRestoreModBackupAsync(root, fixture.Mod, fixture.Home)),
+                ("标记 MOD 历史已核对", () => NeonConfirmAcknowledgeModReviewAsync(fixture.Mod.Id, fixture.Mod.Name)),
                 ("快照恢复", () => NeonConfirmEnvironmentRestoreAsync(root, fixture.Restore)),
                 ("快照创建", () => NeonCreateEnvironmentSnapshotAsync("blocked fixture")),
                 ("快照删除", () => NeonDeleteEnvironmentSnapshotAsync(fixture.SafetyId)),
