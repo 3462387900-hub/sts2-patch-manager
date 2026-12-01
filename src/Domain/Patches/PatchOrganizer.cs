@@ -45,7 +45,7 @@ internal static class PatchOrganizer
   return current.Count == expected.Count && current.All(f => expected.TryGetValue(f.Key, out var hash) && hash == f.Value);
  }
 
- static PatchOrganizationPlan PreviewCore(string path, bool fixture)
+ static PatchOrganizationPlan PreviewCore(string path, bool fixture, string? recoveryDataRoot)
  {
   string root = GameEnvironment.Root(path);
   if(fixture && (!File.Exists(Path.Combine(root, ".spirepatch-fixture")) ||
@@ -54,7 +54,7 @@ internal static class PatchOrganizer
   if(GameEnvironment.Running(root))throw new InvalidOperationException("请先退出游戏，再整理独立补丁。");
   if(PatchJournalRelocator.Pending(root).Length > 0)
    throw new InvalidOperationException("上次补丁整理尚未结束，请点击恢复上次整理后重试。");
-  var inventory = ModManager.Scan(root);
+  var inventory = ModManager.Scan(root, recoveryDataRoot);
   if(inventory.Issues.Count > 0)throw new InvalidOperationException("MOD 清单不完整或存在重复 ID，先核对模组管理页面的问题。");
   string mods = GameEnvironment.Child(root, "mods");
   string collection = GameEnvironment.Child(mods, CollectionName);
@@ -102,11 +102,12 @@ internal static class PatchOrganizer
   return new(root, moves.ToArray(), skipped.ToArray(), token, fixture, journals);
  }
 
- public static PatchOrganizationPlan Preview(string root) =>
-  GameEnvironment.WithLock(GameEnvironment.Root(root), () => PreviewCore(root, false));
+ public static PatchOrganizationPlan Preview(string root) => Preview(root, null);
+ internal static PatchOrganizationPlan Preview(string root, string? recoveryDataRoot) =>
+  GameEnvironment.WithLock(GameEnvironment.Root(root), () => PreviewCore(root, false, recoveryDataRoot));
 
- internal static PatchOrganizationPlan PreviewFixture(string root) =>
-  GameEnvironment.WithLock(GameEnvironment.Root(root), () => PreviewCore(root, true));
+ internal static PatchOrganizationPlan PreviewFixture(string root, string? recoveryDataRoot = null) =>
+  GameEnvironment.WithLock(GameEnvironment.Root(root), () => PreviewCore(root, true, recoveryDataRoot));
 
  public static void Recover(string root) =>
   GameEnvironment.WithLock(GameEnvironment.Root(root), () =>
@@ -118,7 +119,7 @@ internal static class PatchOrganizer
  public static PatchOrganizationResult Apply(PatchOrganizationPlan plan, string dataRoot) =>
   GameEnvironment.WithLock<PatchOrganizationResult>(GameEnvironment.Root(plan.Root), () =>
   {
-   var current = PreviewCore(plan.Root, plan.Fixture);
+   var current = PreviewCore(plan.Root, plan.Fixture, dataRoot);
    if(current.Token != plan.Token || current.Moves.Length != plan.Moves.Length)
     throw new InvalidOperationException("文件、回滚记录或目录状态已经变化，请重新预览。");
    if(current.Moves.Length == 0)throw new InvalidOperationException("没有需要整理的独立补丁。");

@@ -14,7 +14,8 @@ public partial class MainWindow
  Button? coopConfirmButton;
  string coopStatus="";
  CoopAlignmentWorkflowService? coopWorkflow;
- CoopAlignmentWorkflowService CoopWorkflow=>coopWorkflow??=new CoopAlignmentWorkflowService(installer);
+ CoopAlignmentWorkflowService CoopWorkflow=>coopWorkflow??=new CoopAlignmentWorkflowService(installer,
+  new DomainCoopAlignmentWorkflowBackend(()=>UiThemes.IsNeon?NeonDataRoot:null));
 
  CoopAlignmentWorkflowContext CurrentCoopContext()
  {
@@ -26,6 +27,8 @@ public partial class MainWindow
  {
   if(demo)return;
   if(selectedInstallRoot==null)throw new InvalidOperationException("请先选择游戏目录。");
+  if(UiThemes.IsNeon&&(!NeonRecoveryChecked(selectedInstallRoot)||NeonSnapshotRecoveryBlocked(selectedInstallRoot)))
+   throw new InvalidOperationException("当前目录的 MOD 环境恢复尚未完成，请先刷新扫描。");
   // Invalidate the old snapshot before IO: failures must never reuse a previous success.
   report=null;states=[];ClearSelection();installPreview=null;lastInstallResult=null;modInventory=null;
  }

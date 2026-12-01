@@ -249,7 +249,8 @@ public partial class MainWindow
         string? error = null;
         try
         {
-            plan = await Task.Run(() => isFixture ? PatchOrganizer.PreviewFixture(root) : PatchOrganizer.Preview(root));
+            string dataRoot = NeonDataRoot;
+            plan = await Task.Run(() => isFixture ? PatchOrganizer.PreviewFixture(root, dataRoot) : PatchOrganizer.Preview(root, dataRoot));
         }
         catch (Exception ex) { error = ex.Message; }
         finally { busy = false; }

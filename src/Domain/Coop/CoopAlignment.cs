@@ -9,16 +9,16 @@ internal record CoopPlan(string Root,JsonElement Peer,string[] Requested,CoopDif
 internal record CoopOutcome(bool Success,string[] Completed,string? Error,string Journal);
 internal static class CoopAlignment
 {
- public static (ScanReport Report,ModInventory Inventory,JsonElement Snapshot) Scan(string root,IReadOnlyList<OnlinePatch>? definitions=null,string? revision=null)
+ public static (ScanReport Report,ModInventory Inventory,JsonElement Snapshot) Scan(string root,IReadOnlyList<OnlinePatch>? definitions=null,string? revision=null,string? recoveryDataRoot=null)
  {
-  var report=Catalog.Scan(root,definitions,revision);var inventory=ModManager.Scan(root);
+  var report=Catalog.Scan(root,definitions,revision);var inventory=ModManager.Scan(root,recoveryDataRoot);
   if(inventory.Issues.Count>0)report=report with{InventoryComplete=false,Issues=report.Issues.Concat(inventory.Issues).Distinct().ToList()};
   return(report,inventory,CoopReports.Create(report,report.Patches,false,inventory));
  }
- public static async Task<CoopPlan> PrepareAsync(BundleInstaller installer,PreparedPackage? package,string root,JsonElement peer,IEnumerable<string> selected)
+ public static async Task<CoopPlan> PrepareAsync(BundleInstaller installer,PreparedPackage? package,string root,JsonElement peer,IEnumerable<string> selected,string? recoveryDataRoot=null)
  {
   root=GameEnvironment.Root(root);if(GameEnvironment.Running(root))throw new InvalidOperationException("请先退出游戏，再准备联机对齐方案。");
-  var scan=await Task.Run(()=>Scan(root));var rows=CoopPlanner.Analyze(scan.Snapshot,peer,scan.Report,scan.Inventory);
+  var scan=await Task.Run(()=>Scan(root,recoveryDataRoot:recoveryDataRoot));var rows=CoopPlanner.Analyze(scan.Snapshot,peer,scan.Report,scan.Inventory);
   string[] chosen=selected.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();if(chosen.Length==0)throw new InvalidOperationException("请至少勾选一项可处理差异。");
   var targets=chosen.Select(id=>rows.SingleOrDefault(r=>r.Id.Equals(id,StringComparison.OrdinalIgnoreCase))??throw new InvalidOperationException("差异已变化，请重新比较："+id)).ToArray();
   foreach(var row in targets)if(!row.Selectable)throw new InvalidOperationException(row.Name+"："+row.Detail);
@@ -43,7 +43,7 @@ internal static class CoopAlignment
   string token=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{root,chosen,install=install?.Token,moves=moves.Select(m=>new{m.Id,m.Plan.Token,m.Files})}))));
   return new(root,peer.Clone(),chosen,targets,install,moves.ToArray(),token);
  }
- public static async Task<CoopOutcome> ApplyAsync(BundleInstaller installer,PreparedPackage? package,CoopPlan plan)
+ public static async Task<CoopOutcome> ApplyAsync(BundleInstaller installer,PreparedPackage? package,CoopPlan plan,string? recoveryDataRoot=null)
  {
   // Rebuild every preflight before the first mutation, including selection closure.
   var current=await PrepareAsync(installer,package,plan.Root,plan.Peer,plan.Requested);
@@ -59,11 +59,11 @@ internal static class CoopAlignment
    }
    foreach(var move in plan.Moves){
     phase=(move.Plan.Enable?"恢复启用：":"移出并保留：")+move.Plan.Name;Save();
-    var fresh=await Task.Run(()=>Scan(plan.Root));var row=CoopPlanner.Analyze(fresh.Snapshot,plan.Peer,fresh.Report,fresh.Inventory).SingleOrDefault(r=>r.Id==move.Id);
+    var fresh=await Task.Run(()=>Scan(plan.Root,recoveryDataRoot:recoveryDataRoot));var row=CoopPlanner.Analyze(fresh.Snapshot,plan.Peer,fresh.Report,fresh.Inventory).SingleOrDefault(r=>r.Id==move.Id);
     if(row?.Action!=(move.Plan.Enable?CoopAction.Enable:CoopAction.Disable))throw new InvalidOperationException("后续启停条件已变化，已停止："+move.Id+"；"+row?.Detail);
     await Task.Run(()=>ModManager.ApplyReviewed(move.Plan,move.Files));completed.Add(phase);Save();
    }
-   phase="处理后校验";Save();var final=await Task.Run(()=>Scan(plan.Root));
+   phase="处理后校验";Save();var final=await Task.Run(()=>Scan(plan.Root,recoveryDataRoot:recoveryDataRoot));
    if(!final.Report.InventoryComplete)throw new InvalidOperationException("文件操作已执行，但最终扫描不完整，请核对报告。");
    foreach(string id in (plan.Install?.SelectedIds??[]).Concat(plan.Moves.Where(m=>m.Plan.Enable).Select(m=>m.Id)))if(final.Report.Patches.Single(p=>p.Patch.Id==id).Status!="已安装")throw new InvalidOperationException("处理后尚未匹配目标修复："+id);
    foreach(var move in plan.Moves.Where(m=>!m.Plan.Enable)){

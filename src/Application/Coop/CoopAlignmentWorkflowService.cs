@@ -49,11 +49,11 @@ internal interface ICoopAlignmentWorkflowBackend
     Task<CoopOutcome> ApplyAsync(BundleInstaller installer, PreparedPackage? package, CoopPlan plan);
 }
 
-internal sealed class DomainCoopAlignmentWorkflowBackend : ICoopAlignmentWorkflowBackend
+internal sealed class DomainCoopAlignmentWorkflowBackend(Func<string?>? recoveryDataRoot = null) : ICoopAlignmentWorkflowBackend
 {
     public (ScanReport Report, ModInventory Inventory, JsonElement Snapshot) Scan(
         string root, IReadOnlyList<OnlinePatch>? definitions, string? revision) =>
-        CoopAlignment.Scan(root, definitions, revision);
+        CoopAlignment.Scan(root, definitions, revision, recoveryDataRoot?.Invoke());
 
     public JsonElement CreateDemo(ScanReport? report, IReadOnlyList<PatchState> states) =>
         CoopReports.Create(report, states, demo: true);
@@ -67,10 +67,10 @@ internal sealed class DomainCoopAlignmentWorkflowBackend : ICoopAlignmentWorkflo
     public Task<CoopPlan> PrepareAsync(
         BundleInstaller installer, PreparedPackage? package, string root,
         JsonElement peer, IEnumerable<string> selected) =>
-        CoopAlignment.PrepareAsync(installer, package, root, peer, selected);
+        CoopAlignment.PrepareAsync(installer, package, root, peer, selected, recoveryDataRoot?.Invoke());
 
     public Task<CoopOutcome> ApplyAsync(BundleInstaller installer, PreparedPackage? package, CoopPlan plan) =>
-        CoopAlignment.ApplyAsync(installer, package, plan);
+        CoopAlignment.ApplyAsync(installer, package, plan, recoveryDataRoot?.Invoke());
 }
 
 /// <summary>
