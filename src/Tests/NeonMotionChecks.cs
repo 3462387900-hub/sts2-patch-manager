@@ -15,7 +15,7 @@ public partial class MainWindow
 {
     sealed record MotionFrame(byte[] Pixels, int Width, int Height, int Stride, double DurationSec);
 
-    internal async Task CaptureNeonMotionAsync(string parent, string output)
+    internal async Task CaptureNeonMotionAsync(string parent, string output, bool stretchTabForProbe = false)
     {
         parent = Path.GetFullPath(parent);
         output = Path.GetFullPath(output);
@@ -184,13 +184,20 @@ public partial class MainWindow
                     view.SecondaryTabHostControl.Opacity < tabMinOp)
                     tabMinOp = view.SecondaryTabHostControl.Opacity;
             }
+            // Reproduce delayed terminal sampling without depending on the host GPU.
+            double originalTimeScale = NeonMotion.RecordingTimeScale;
+            if (stretchTabForProbe) NeonMotion.RecordingTimeScale = 3.0;
             CompositionTarget.Rendering += TrackTab;
             try
             {
                 view.SwitchTab("patches");
                 await Settle(260);
             }
-            finally { CompositionTarget.Rendering -= TrackTab; }
+            finally
+            {
+                CompositionTarget.Rendering -= TrackTab;
+                NeonMotion.RecordingTimeScale = originalTimeScale;
+            }
             Check(topbarMinOp == 1.0 && view.TopbarControl.RenderTransform == Transform.Identity,
                 "主动切页期间顶栏保持 100% 稳定静止");
             if (!SystemParameters.HighContrast)
