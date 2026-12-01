@@ -60,9 +60,11 @@ public partial class MainWindow
   if(theme==uiTheme)return;
   // Do not let an unresolved Neon recovery warning be bypassed by switching
   // to an old layout with different write entry points.
-  if(UiThemes.IsNeon&&selectedInstallRoot is string root&&NeonRecoveryBlocked(root))
+  if(UiThemes.IsNeon&&selectedInstallRoot is string root&&(NeonRecoveryBlocked(root)||!NeonRecoveryChecked(root)))
   {
-   neonWorkbenchView?.ShowToast("存在未解决的事务恢复异常，恢复完成前不能切换至旧界面。",NeonTone.Amber);
+   neonWorkbenchView?.ShowToast(NeonRecoveryBlocked(root)
+    ?"存在未解决的事务恢复异常，恢复完成前不能切换至旧界面。"
+    :"当前目录的事务恢复检查尚未完成，检查完成前不能切换至旧界面。",NeonTone.Amber);
    return;
   }
   if(busy||transactionWriting)

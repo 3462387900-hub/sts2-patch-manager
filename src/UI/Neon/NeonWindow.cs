@@ -781,7 +781,7 @@ public partial class MainWindow
         string? releaseUrl)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || neonPreviewPreparationCancellation != null || neonWorkbenchView == null || modInventoryDirty || !NeonCanWrite(root)) return;
+        if (busy || transactionWriting || neonPreviewPreparationCancellation != null || neonWorkbenchView == null || !NeonCanWrite(root) || modInventoryDirty) return;
         long epoch = Volatile.Read(ref neonRootEpoch);
         if (await CheckGameRunningOffUiAsync(root))
         {
@@ -1646,14 +1646,14 @@ public partial class MainWindow
     async Task NeonDirectToggleModAsync(ManagedMod snapshotMod, string? contextDependentModId)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (selectedInstallRoot == null || modInventory == null || neonWorkbenchView == null)
+        if (selectedInstallRoot == null || neonWorkbenchView == null)
             return;
         if (NeonRejectBusyToggle("重新点击此 MOD 的开关")) return;
         if (neonWorkbenchView.IsModToggleInFlight(snapshotMod.Id))
             return;
 
         string root = selectedInstallRoot;
-        if (!NeonCanWrite(root)) return;
+        if (!NeonCanWrite(root) || modInventory == null) return;
         var current = modInventory.Mods.FirstOrDefault(m =>
             m.Folder.Equals(snapshotMod.Folder, StringComparison.OrdinalIgnoreCase) &&
             m.Manifest.Equals(snapshotMod.Manifest, StringComparison.OrdinalIgnoreCase));

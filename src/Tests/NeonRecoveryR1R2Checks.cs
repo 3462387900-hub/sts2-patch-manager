@@ -187,7 +187,10 @@ public partial class MainWindow
                 if (snapshot)
                     Check(neonActivityLog.Any(x => x.Text.Contains("已自动回滚")) &&
                         VisualText(neonWorkbenchView!.ToastRackControl).Contains("已自动回滚"),
-                        "snapshot rollback emitted an Amber toast and an activity entry");
+                        "snapshot rollback emitted a toast and an activity entry");
+                else
+                    Check(neonActivityLog.Any(x => x.Text.Contains("在线 MOD 更新中断已自动回滚") &&
+                        x.Text.Contains("健康结论已失效")), "update rollback explicitly invalidated pre-recovery health");
                 return;
             }
             if (probe != "all") return;
@@ -222,6 +225,11 @@ public partial class MainWindow
         ChangeUiTheme(UiThemes.Workspace);
         Check(UiThemes.IsNeon, $"unchecked A refused a switch to Workspace; theme={uiTheme}");
         if (probe != "all") return;
+        await NeonDeleteEnvironmentSnapshotAsync(fixture.SafetyId);
+        await NeonCreateEnvironmentSnapshotAsync("unchecked fixture");
+        Check(ModEnvironmentSnapshots.List(root, NeonDataRoot).Any(entry => entry.Id == fixture.SafetyId) &&
+            !ModEnvironmentSnapshots.List(root, NeonDataRoot).Any(entry => entry.Purpose == "unchecked fixture"),
+            "unchecked A refused protection deletion and snapshot creation");
 
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
         await WaitForQueue();

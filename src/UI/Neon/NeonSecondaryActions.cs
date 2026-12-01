@@ -1444,8 +1444,9 @@ public partial class MainWindow
     async Task NeonCreateEnvironmentSnapshotAsync(string purpose)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || modInventoryDirty || selectedInstallRoot == null || neonWorkbenchView == null) return;
+        if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string gameRoot = selectedInstallRoot;
+        if (!NeonCanWrite(gameRoot) || modInventoryDirty) return;
         busy = true;
         transactionWriting = true;
         try
@@ -1572,7 +1573,9 @@ public partial class MainWindow
         using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string gameRoot = selectedInstallRoot;
+        if (!NeonCanWrite(gameRoot)) return;
         busy = true;
+        transactionWriting = true;
         try
         {
             await NeonSnapshotWorkflow(gameRoot).DeleteAsync(snapshotId);
@@ -1585,6 +1588,7 @@ public partial class MainWindow
         }
         finally
         {
+            transactionWriting = false;
             busy = false;
             RefreshNeonWorkbench(preserveViewport: true);
         }
