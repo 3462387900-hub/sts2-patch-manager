@@ -959,8 +959,8 @@ public partial class MainWindow
                 {
                     frames.Start();
                     charPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, charPillBtn));
-                    started = view.FilterActivePillControl.RenderTransform is TranslateTransform slide &&
-                        DependencyPropertyHelper.GetValueSource(slide, TranslateTransform.XProperty).IsAnimated;
+                    // Read the attached clock before WPF has evaluated the first animated value.
+                    started = view.FilterActivePillControl.RenderTransform is TranslateTransform { HasAnimatedProperties: true };
                     targetX = TargetX(view.FilterActivePillControl, charPillBtn);
                 });
                 if (redirected)
