@@ -35,11 +35,27 @@ public partial class MainWindow
             UpdateLayout();
         }
 
-        async Task Settle(int ms = 260)
+        async Task ObserveWindowAsync(int ms)
         {
             await Task.Delay(ms);
             await Idle();
         }
+
+        async Task WaitUntilSettledAsync(Func<bool> predicate, Func<string> state,
+            int timeoutMs = 1500, int pollMs = 20)
+        {
+            var timer = Stopwatch.StartNew();
+            while (!predicate())
+            {
+                if (timer.ElapsedMilliseconds >= timeoutMs)
+                    throw new TimeoutException($"动效采样等待 {timer.ElapsedMilliseconds}ms 后仍未到达目标：{state()}");
+                await Task.Delay(pollMs);
+            }
+        }
+
+        Task WaitForOpacityAsync(FrameworkElement element, string label) =>
+            WaitUntilSettledAsync(() => Math.Abs(element.Opacity - 1.0) < 0.01,
+                () => $"{label} opacity={element.Opacity:F4}, visibility={element.Visibility}");
 
         static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
         {
@@ -51,7 +67,8 @@ public partial class MainWindow
             }
         }
 
-        async Task<(double Min, double Max)> SampleOverAsync(Func<double> probe, int durationMs = 260)
+        async Task<(double Min, double Max)> SampleOverAsync(Func<double> probe, int durationMs = 260,
+            Func<Task>? waitForTerminal = null)
         {
             double min = probe(), max = min;
             void OnFrame(object? sender, EventArgs args)
@@ -61,7 +78,11 @@ public partial class MainWindow
                 if (v > max) max = v;
             }
             CompositionTarget.Rendering += OnFrame;
-            try { await Settle(durationMs); }
+            try
+            {
+                await ObserveWindowAsync(durationMs);
+                if (waitForTerminal != null) await waitForTerminal();
+            }
             finally { CompositionTarget.Rendering -= OnFrame; }
             return (min, max);
         }
@@ -82,6 +103,14 @@ public partial class MainWindow
             view.Resources[animPrefKey] = true;
             await Idle();
 
+            Task WaitForInspectorOpenAsync() => WaitUntilSettledAsync(
+                () => view.IsInspectorOpen && Math.Abs(view.InspectorSlideTransform.X) < 0.05 &&
+                    Math.Abs(view.InspectorPaneControl.Opacity - 1.0) < 0.01,
+                () => $"详情入场 X={view.InspectorSlideTransform.X:F3}, opacity={view.InspectorPaneControl.Opacity:F4}, open={view.IsInspectorOpen}");
+            Task WaitForInspectorClosedAsync() => WaitUntilSettledAsync(
+                () => !view.IsInspectorVisuallyVisible && !view.IsInspectorClosing,
+                () => $"详情退场 visible={view.IsInspectorVisuallyVisible}, closing={view.IsInspectorClosing}");
+
             // ----------------------------------------------------------------
             // TEST 1: Inspector First Open (short slide + fade, list stays put!)
             // ----------------------------------------------------------------
@@ -101,14 +130,11 @@ public partial class MainWindow
                     if (view.InspectorPaneControl.Opacity < minOp) minOp = view.InspectorPaneControl.Opacity;
                     if (view.InspectorSlideTransform.X > maxX) maxX = view.InspectorSlideTransform.X;
                     return view.InspectorSlideTransform.X;
-                }, 260);
+                }, 260, WaitForInspectorOpenAsync);
                 Check(maxX > 8.0 && maxX <= NeonMotion.InspectorOpenOffsetX + 0.1 && minOp < 0.85,
                     $"详情首次打开呈现短距离侧移与淡入（位移峰值 {maxX:F1}px → 0，透明度谷值 {minOp:F2} → 1.00）");
             }
-            else
-            {
-                await Settle(260);
-            }
+            await WaitForInspectorOpenAsync();
             Check(view.IsInspectorOpen && view.SelectedModId == "Ray" &&
                   Math.Abs(view.InspectorSlideTransform.X) < 0.05 &&
                   Math.Abs(view.InspectorPaneControl.Opacity - 1.0) < 0.01,
@@ -134,7 +160,7 @@ public partial class MainWindow
                 view.SelectMod("BaseLib");
                 await Task.Delay(50);
                 view.SelectMod("HextechRunes");
-                await Settle(200);
+                await ObserveWindowAsync(200);
             }
             finally { CompositionTarget.Rendering -= TrackStationary; }
             Check(switchMaxX < 0.05 && switchMinOp > 0.99 && view.SelectedModId == "HextechRunes",
@@ -159,14 +185,11 @@ public partial class MainWindow
                         if (view.InspectorPaneControl.Opacity < closeMinOp) closeMinOp = view.InspectorPaneControl.Opacity;
                     }
                     return view.InspectorSlideTransform.X;
-                }, 260);
+                }, 260, WaitForInspectorClosedAsync);
                 Check(closeMaxX > 6.0 && closeMinOp < 0.85,
                     $"详情关闭呈现短距离侧移淡出（采样 {closeFrames} 帧，位移峰值 {closeMaxX:F1}px，透明度降至 {closeMinOp:F2}）");
             }
-            else
-            {
-                await Settle(260);
-            }
+            await WaitForInspectorClosedAsync();
             Check(!view.IsInspectorOpen && !view.IsInspectorVisuallyVisible && !view.IsInspectorClosing && view.SelectedModId == null,
                 "详情关闭完成后彻底收起（Collapsed），无残留状态");
             Check(Math.Abs(view.DeskScrollControl.VerticalOffset - scrollBaseline) < 1.0,
@@ -191,7 +214,9 @@ public partial class MainWindow
             try
             {
                 view.SwitchTab("patches");
-                await Settle(260);
+                TrackTab(null, EventArgs.Empty);
+                await SampleOverAsync(() => view.SecondaryTabHostControl.Opacity, 260);
+                await WaitForOpacityAsync(view.SecondaryTabHostControl, "补丁页入场");
             }
             finally
             {
@@ -206,7 +231,7 @@ public partial class MainWindow
                     $"切到「补丁」页时内容区轻微淡入并稳定就位（透明度 {tabMinOp:F2} → {view.SecondaryTabHostControl.Opacity:F2}）");
             }
             view.SwitchTab("workbench");
-            await Settle(260);
+            await WaitForOpacityAsync(view.WorkbenchStageControl, "工作台入场");
             Check(view.ActiveTab == "workbench" && Math.Abs(view.WorkbenchStageControl.Opacity - 1.0) < 0.01,
                 "切回「工作台」页后内容完整就位");
 
@@ -236,7 +261,8 @@ public partial class MainWindow
                 "连续操作「打开 A → 马上点 B → 关闭详情 → 立刻切到补丁页」后，最后一击立即生效且旧关闭状态即时收口");
 
             // Wait well past all old 155ms/135ms animation clocks to guarantee NO ghost reopen!
-            await Settle(380);
+            await ObserveWindowAsync(380);
+            await WaitForOpacityAsync(view.SecondaryTabHostControl, "连续操作后的补丁页");
             Check(view.ActiveTab == "patches" &&
                   view.SelectedModId == null &&
                   !view.IsInspectorOpen &&
@@ -248,7 +274,8 @@ public partial class MainWindow
 
             // Switch back to Workbench and verify list scroll did NOT jump!
             view.SwitchTab("workbench");
-            await Settle(260);
+            await WaitForOpacityAsync(view.WorkbenchStageControl, "连续操作后返回工作台");
+            await Idle();
             Check(!view.IsInspectorOpen && !view.IsInspectorVisuallyVisible &&
                   Math.Abs(view.DeskScrollControl.VerticalOffset - comboScrollBefore) < 1.0,
                 $"切回工作台后详情保持关闭且列表未跳位（{comboScrollBefore:F1}px → {view.DeskScrollControl.VerticalOffset:F1}px）");
@@ -262,7 +289,7 @@ public partial class MainWindow
             view.DeskScrollControl.ScrollToVerticalOffset(refreshTargetScroll);
             await Idle();
             view.SelectMod("Ray");
-            await Settle(260);
+            await WaitForInspectorOpenAsync();
 
             var scope = FocusManager.GetFocusScope(view.SearchBoxControl);
             FocusManager.SetFocusedElement(scope, view.SearchBoxControl);
@@ -286,7 +313,7 @@ public partial class MainWindow
             try
             {
                 await RefreshModsAsync();
-                await Settle(220);
+                await ObserveWindowAsync(220);
             }
             finally { CompositionTarget.Rendering -= TrackStillness; }
 
@@ -326,22 +353,32 @@ public partial class MainWindow
                 return 1.0;
             }
 
+            static double TargetX(FrameworkElement indicator, FrameworkElement target)
+            {
+                var canvas = VisualTreeHelper.GetParent(indicator);
+                var host = (UIElement)VisualTreeHelper.GetParent(canvas);
+                return target.TranslatePoint(new Point(), host).X;
+            }
+            Task WaitForXAsync(FrameworkElement element, double target, string label) =>
+                WaitUntilSettledAsync(() => Math.Abs(ReadTransformX(element) - target) < 1.5,
+                    () => $"{label} X={ReadTransformX(element):F2}, target={target:F2}");
+
             view.SearchBoxControl.Text = "";
             view.CloseInspector();
-            await Settle(260);
+            await WaitForInspectorClosedAsync();
+            await Idle();
 
             double navXWorkbench = ReadTransformX(view.NavActiveIndicatorControl);
-            var navSample = await SampleOverAsync(() =>
-            {
-                return ReadTransformX(view.NavActiveIndicatorControl);
-            }, 20);
+            var acquireTab = Descendants<Button>(view.TopbarControl)
+                .Single(b => AutomationProperties.GetName(b) == "获取与更新");
             view.SwitchTab("acquire");
-            var (navMinX, navMaxX) = await SampleOverAsync(() => ReadTransformX(view.NavActiveIndicatorControl), 280);
+            var (_, navMaxX) = await SampleOverAsync(() => ReadTransformX(view.NavActiveIndicatorControl), 280,
+                () => WaitForXAsync(view.NavActiveIndicatorControl, TargetX(view.NavActiveIndicatorControl, acquireTab) + 10.0, "获取与更新导航指示条"));
             double navXAcquire = ReadTransformX(view.NavActiveIndicatorControl);
             Check(navXAcquire > navXWorkbench + 60.0 && navMaxX > navXWorkbench + 60.0 && view.TopbarControl.RenderTransform == Transform.Identity,
                 $"共享导航下划线平滑滑移至「获取与更新」（X: {navXWorkbench:F1}px → {navXAcquire:F1}px，顶栏本体保持静止）");
             view.SwitchTab("workbench");
-            await Settle(280);
+            await WaitForXAsync(view.NavActiveIndicatorControl, navXWorkbench, "工作台导航指示条");
             double navXBack = ReadTransformX(view.NavActiveIndicatorControl);
             Check(Math.Abs(navXBack - navXWorkbench) < 1.5,
                 $"共享导航下划线平滑滑回「工作台」（X={navXBack:F1}px）");
@@ -353,12 +390,13 @@ public partial class MainWindow
             var depsBtn = Descendants<Button>(view).Single(b => Equals(b.Content, "依赖图谱"));
             depsBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, depsBtn));
             await SampleOverAsync(() => ReadTransformX(view.ModeSegThumbControl), 280);
+            await WaitForXAsync(view.ModeSegThumbControl, TargetX(view.ModeSegThumbControl, depsBtn), "依赖图谱分段滑块");
             double segDepsX = ReadTransformX(view.ModeSegThumbControl);
             Check(view.WorkbenchMode == "deps" && segDepsX > segListX + 20.0,
                 $"模式分段滑块平滑滑向「依赖图谱」（X: {segListX:F1}px → {segDepsX:F1}px）");
             var listBtn = Descendants<Button>(view).Single(b => Equals(b.Content, "清单"));
             listBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, listBtn));
-            await Settle(280);
+            await WaitForXAsync(view.ModeSegThumbControl, segListX, "清单分段滑块");
             Check(view.WorkbenchMode == "list" && Math.Abs(ReadTransformX(view.ModeSegThumbControl) - segListX) < 1.5,
                 $"模式分段滑块平滑滑回「清单」（X={ReadTransformX(view.ModeSegThumbControl):F1}px）");
 
@@ -366,7 +404,7 @@ public partial class MainWindow
             // TEST 10: Jelly Toggle Switch Physics (果冻开关 squash-and-stretch!)
             // ----------------------------------------------------------------
             view.SwitchTab("patches");
-            await Settle(240);
+            await WaitForOpacityAsync(view.SecondaryTabHostControl, "孤立补丁开关所在页");
             bool initialOrphan = OrphanPatchAutoStop.Enabled(NeonDataRoot);
             var orphanSwitch = Descendants<CheckBox>(view.SecondaryTabHostControl)
                 .Single(c => (AutomationProperties.GetName(c) ?? "").Contains("自动停用孤立补丁"));
@@ -404,7 +442,9 @@ public partial class MainWindow
                     if (kx > jellyMaxX) jellyMaxX = kx;
                     return w;
                 }, 430);
-                await Settle(140);
+                await WaitUntilSettledAsync(() => FindOrphanKnob() is { } knob &&
+                    Math.Abs(knob.Width - NeonMotion.JellyKnobRestWidth) < 0.25,
+                    () => $"孤立补丁开关 width={FindOrphanKnob()?.Width:F3}");
             }
             finally { NeonMotion.DebugJellyEvent -= CountFlip; }
             var settledKnob = FindOrphanKnob();
@@ -432,9 +472,11 @@ public partial class MainWindow
             orphanSwitch = Descendants<CheckBox>(view.SecondaryTabHostControl)
                 .Single(c => (AutomationProperties.GetName(c) ?? "").Contains("自动停用孤立补丁"));
             orphanSwitch.IsChecked = initialOrphan;
-            await Settle(400);
+            await WaitUntilSettledAsync(() => view.CurrentSnapshot?.OrphanAutoStopEnabled == initialOrphan &&
+                FindOrphanKnob() is { } knob && Math.Abs(knob.Width - NeonMotion.JellyKnobRestWidth) < 0.25,
+                () => $"恢复孤立补丁开关 enabled={view.CurrentSnapshot?.OrphanAutoStopEnabled}, width={FindOrphanKnob()?.Width:F3}");
             view.SwitchTab("workbench");
-            await Settle(240);
+            await WaitForOpacityAsync(view.WorkbenchStageControl, "抽屉测试前返回工作台");
 
             // ----------------------------------------------------------------
             // TEST 11: Tools Drawer & Transaction Modal Entrance/Exit + Immediate Logical Close
@@ -446,7 +488,8 @@ public partial class MainWindow
                 double x = ReadTransformX(view.DrawerSheetHostControl);
                 if (x > drawerMaxX) drawerMaxX = x;
                 return x;
-            }, 300);
+            }, 300, () => WaitUntilSettledAsync(() => view.IsDrawerOpen && Math.Abs(ReadTransformX(view.DrawerSheetHostControl)) < 0.1,
+                () => $"设置抽屉入场 X={ReadTransformX(view.DrawerSheetHostControl):F3}, open={view.IsDrawerOpen}"));
             if (!SystemParameters.HighContrast)
             {
                 Check(drawerMaxX > 10.0 && Math.Abs(ReadTransformX(view.DrawerSheetHostControl)) < 0.1 && view.IsDrawerOpen,
@@ -454,7 +497,8 @@ public partial class MainWindow
             }
             view.CloseToolsDrawer();
             Check(!view.IsDrawerOpen, "关闭设置抽屉时逻辑状态立即收口");
-            await Settle(280);
+            await WaitUntilSettledAsync(() => !view.IsDrawerVisuallyVisible,
+                () => $"设置抽屉退场 visible={view.IsDrawerVisuallyVisible}");
             Check(!view.IsDrawerVisuallyVisible, "设置抽屉退场结束后彻底收起");
 
             view.OpenTransactionModal(new NeonTransactionConfig(
@@ -476,7 +520,9 @@ public partial class MainWindow
                 if (s < modalMinScale) modalMinScale = s;
                 if (view.ModalSheetHostControl.Opacity < modalMinOp) modalMinOp = view.ModalSheetHostControl.Opacity;
                 return s;
-            }, 250);
+            }, 250, () => WaitUntilSettledAsync(() => Math.Abs(ReadScaleX(view.ModalSheetHostControl) - 1.0) < 0.01 &&
+                Math.Abs(view.ModalSheetHostControl.Opacity - 1.0) < 0.01,
+                () => $"交易弹窗入场 scale={ReadScaleX(view.ModalSheetHostControl):F4}, opacity={view.ModalSheetHostControl.Opacity:F4}"));
             if (!SystemParameters.HighContrast)
             {
                 Check(modalMinScale < 0.99 && modalMinOp < 0.85 &&
@@ -486,7 +532,8 @@ public partial class MainWindow
             }
             view.CloseTransactionModal();
             Check(!view.IsModalOpen, "关闭交易弹窗时 IsModalOpen 立即变为 false");
-            await Settle(280);
+            await WaitUntilSettledAsync(() => !view.IsModalVisuallyVisible && !view.IsModalClosing,
+                () => $"交易弹窗退场 visible={view.IsModalVisuallyVisible}, closing={view.IsModalClosing}");
             Check(!view.IsModalVisuallyVisible && !view.IsModalClosing, "交易弹窗退场结束后彻底 Collapsed");
 
             // ----------------------------------------------------------------
@@ -496,14 +543,18 @@ public partial class MainWindow
             firstModCb.IsChecked = true;
             firstModCb.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, firstModCb));
             view.ShowToast("已验证批量栏与提示浮层避让");
-            await Settle(260);
+            await WaitUntilSettledAsync(() => view.IsBatchDockOpen && view.BatchDockControl.Visibility == Visibility.Visible &&
+                ReadTransformY(view.ToastRackControl) < -40.0,
+                () => $"批量栏入场 dock={view.BatchDockControl.Visibility}, toastY={ReadTransformY(view.ToastRackControl):F2}");
             double liftedToastY = ReadTransformY(view.ToastRackControl);
             Check(view.IsBatchDockOpen && view.BatchDockControl.Visibility == Visibility.Visible && liftedToastY < -40.0,
                 $"批量操作栏浮出时 Toast 队列自动上移避让（Toast Y={liftedToastY:F1}px）");
             firstModCb = Descendants<CheckBox>(view.DeskContentControl).First();
             firstModCb.IsChecked = false;
             firstModCb.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, firstModCb));
-            await Settle(260);
+            await WaitUntilSettledAsync(() => view.BatchDockControl.Visibility == Visibility.Collapsed &&
+                Math.Abs(ReadTransformY(view.ToastRackControl)) < 1.0,
+                () => $"批量栏退场 dock={view.BatchDockControl.Visibility}, toastY={ReadTransformY(view.ToastRackControl):F2}");
             double restToastY = ReadTransformY(view.ToastRackControl);
             Check(!view.IsBatchDockOpen && view.BatchDockControl.Visibility == Visibility.Collapsed && Math.Abs(restToastY) < 1.0,
                 $"取消勾选后批量栏平滑收起且 Toast 队列归位（Toast Y={restToastY:F1}px）");
@@ -522,11 +573,14 @@ public partial class MainWindow
             modInventory = savedInvForReveal;
             report = savedRepForReveal;
             await RefreshNeonWorkbenchAsync(preserveViewport: false);
-            var (_, revealMaxOp) = await SampleOverAsync(() => view.LoadRevealPillControl.Opacity, 280);
+            var (_, revealMaxOp) = await SampleOverAsync(() => view.LoadRevealPillControl.Opacity, 280,
+                () => WaitUntilSettledAsync(() => view.IsLoadRevealVisible && view.LoadRevealPillControl.Opacity >= 0.98,
+                    () => $"加载胶囊入场 visible={view.IsLoadRevealVisible}, opacity={view.LoadRevealPillControl.Opacity:F4}"));
             string revealText = string.Join(" ", Descendants<TextBlock>(view.LoadRevealPillControl).Select(t => t.Text));
             Check(view.IsLoadRevealVisible && revealText.Contains("已加载") && revealMaxOp >= 0.98,
                 $"模组加载完成弹出「已加载」浮动确认胶囊并稳定就位（Opacity={revealMaxOp:F2}）");
-            await Settle(2150);
+            await WaitUntilSettledAsync(() => !view.IsLoadRevealVisible,
+                () => $"加载胶囊退场 visible={view.IsLoadRevealVisible}, opacity={view.LoadRevealPillControl.Opacity:F4}", timeoutMs: 3000);
             Check(!view.IsLoadRevealVisible,
                 "「已加载」浮动确认胶囊停留后平滑退场并彻底收起");
 
@@ -534,6 +588,7 @@ public partial class MainWindow
                 .First(b => (AutomationProperties.GetName(b) ?? "").StartsWith("需处理", StringComparison.Ordinal));
             issuePillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, issuePillBtn));
             await SampleOverAsync(() => view.DeskContentControl.Opacity, 200);
+            await WaitForOpacityAsync(view.DeskContentControl, "需处理筛选");
             Check(view.ActiveFilter == "issues" &&
                   view.WorkbenchStageControl.Opacity == 1.0 &&
                   view.TopbarControl.RenderTransform == Transform.Identity &&
@@ -542,7 +597,8 @@ public partial class MainWindow
             var allPillBtn = Descendants<Button>(view)
                 .First(b => (AutomationProperties.GetName(b) ?? "").StartsWith("全部", StringComparison.Ordinal));
             allPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, allPillBtn));
-            await Settle(200);
+            await WaitForOpacityAsync(view.DeskContentControl, "返回全部筛选");
+            await WaitForXAsync(view.FilterActivePillControl, TargetX(view.FilterActivePillControl, allPillBtn), "全部筛选胶囊");
             view.ClearToasts();
 
             // ----------------------------------------------------------------
@@ -568,6 +624,9 @@ public partial class MainWindow
                 return w;
             }, 390);
             await WaitForToggleAsync("Ray");
+            await WaitUntilSettledAsync(() => view.TryGetModRowToggleKnob("Ray") is { } knob &&
+                Math.Abs(knob.Width - NeonMotion.JellyKnobRestWidth) < 0.25,
+                () => $"Ray 停用 width={view.TryGetModRowToggleKnob("Ray")?.Width:F3}");
             var settledRayKnob = view.TryGetModRowToggleKnob("Ray");
             Check(ReferenceEquals(settledRayKnob, rayKnob), "Ray 停用后仍为同一滑块");
             if (!SystemParameters.HighContrast)
@@ -578,8 +637,10 @@ public partial class MainWindow
             Check(view.TryGetModRowSlowBadge("Ray")?.Visibility != Visibility.Visible, "Ray 完成后慢提示收起");
             rayToggleBtn = view.TryGetModRowToggleButton("Ray");
             rayToggleBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rayToggleBtn));
-            await Settle(390);
             await WaitForToggleAsync("Ray");
+            await WaitUntilSettledAsync(() => view.TryGetModRowToggleKnob("Ray") is { } knob &&
+                Math.Abs(knob.Width - NeonMotion.JellyKnobRestWidth) < 0.25,
+                () => $"Ray 启用 width={view.TryGetModRowToggleKnob("Ray")?.Width:F3}");
             await Idle();
 
             // ----------------------------------------------------------------
@@ -594,11 +655,19 @@ public partial class MainWindow
 
             // 1) Click "角色与内容" then mid-flight redirect to "前置库"
             charPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, charPillBtn));
-            await Task.Delay(65);
+            double charTargetX = TargetX(view.FilterActivePillControl, charPillBtn);
+            await WaitUntilSettledAsync(() => ReadTransformX(view.FilterActivePillControl) > pillStartX + 5.0 &&
+                ReadTransformX(view.FilterActivePillControl) < charTargetX - 1.5,
+                () => $"胶囊半路转向 X={ReadTransformX(view.FilterActivePillControl):F2}, start={pillStartX:F2}, firstTarget={charTargetX:F2}",
+                timeoutMs: 600, pollMs: 10);
             double midRedirectX = ReadTransformX(view.FilterActivePillControl);
             libPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, libPillBtn));
             Check(view.ActiveFilter == "lib", "连点分类筛选立即生效（ActiveFilter=lib），无需等动画结束");
             await SampleOverAsync(() => ReadTransformX(view.FilterActivePillControl), 280);
+            double libTargetX = TargetX(view.FilterActivePillControl, libPillBtn);
+            await WaitUntilSettledAsync(() => Math.Abs(ReadTransformX(view.FilterActivePillControl) - libTargetX) < 1.5 &&
+                Math.Abs(view.FilterActivePillControl.ActualWidth - libPillBtn.ActualWidth) < 1.5,
+                () => $"前置库胶囊 X={ReadTransformX(view.FilterActivePillControl):F2}, target={libTargetX:F2}, width={view.FilterActivePillControl.ActualWidth:F2}, targetWidth={libPillBtn.ActualWidth:F2}");
             double pillLibX = ReadTransformX(view.FilterActivePillControl);
             double pillLibW = view.FilterActivePillControl.ActualWidth;
             double libTargetW = libPillBtn.ActualWidth;
@@ -616,7 +685,7 @@ public partial class MainWindow
             // Return cleanly to "全部"
             allPillBtn = FindFilterBtn("全部");
             allPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, allPillBtn));
-            await Settle(280);
+            await WaitForXAsync(view.FilterActivePillControl, TargetX(view.FilterActivePillControl, allPillBtn), "返回全部筛选胶囊");
             view.ClearToasts();
 
             // ----------------------------------------------------------------
