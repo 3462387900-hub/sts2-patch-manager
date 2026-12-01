@@ -158,7 +158,15 @@ public partial class App : Application
                 await ShutdownNeonCheckAsync(0);return;
             }
             if(e.Args.Contains("--capture-neon-workbench")) { await window.CaptureNeonWorkbenchAsync(e.Args[1],e.Args[2],e.Args.Contains("--probe-busy-toggle")); await ShutdownNeonCheckAsync(0); return; }
-            if(e.Args.Contains("--capture-neon-motion")) { await window.CaptureNeonMotionAsync(e.Args[1],e.Args[2],e.Args.Contains("--probe-stretched-motion")); await ShutdownNeonCheckAsync(0); return; }
+            if(e.Args.Contains("--capture-neon-motion"))
+            {
+                await window.CaptureNeonMotionAsync(e.Args[1], e.Args[2],
+                    stretchTabForProbe: e.Args.Contains("--probe-stretched-motion"),
+                    stallCloseForProbe: e.Args.Contains("--probe-close-stall"),
+                    shortCloseForProbe: e.Args.Contains("--probe-close-short-slide"));
+                await ShutdownNeonCheckAsync(0);
+                return;
+            }
             if(e.Args.Contains("--capture-neon-toggle-repro")) { await window.CaptureNeonToggleReproAsync(e.Args[1],e.Args[2],e.Args.Contains("--record-only-trace")); await ShutdownNeonCheckAsync(0); return; }
             if(e.Args.Contains("--capture-coop-actions")) { await window.CaptureCoopActionsAsync(e.Args[1],e.Args[2],e.Args[3],e.Args[4]); Shutdown(); }
             if(e.Args.Contains("--capture-coop")) { await window.CheckCoopAsync(e.Args.Last(),true); Shutdown(); }

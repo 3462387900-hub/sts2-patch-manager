@@ -6,6 +6,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
@@ -15,7 +16,38 @@ public partial class MainWindow
 {
     sealed record MotionFrame(byte[] Pixels, int Width, int Height, int Stride, double DurationSec);
 
-    internal async Task CaptureNeonMotionAsync(string parent, string output, bool stretchTabForProbe = false)
+    sealed class MotionFrameStats
+    {
+        long? previousFrame;
+        public int Frames { get; private set; }
+        public double MaxFrameGapMs { get; private set; }
+        double observedWindowMs;
+
+        public void Start() => previousFrame = Stopwatch.GetTimestamp();
+
+        public void RecordFrame(bool inWindow = true)
+        {
+            if (previousFrame is not long previous) return;
+
+            long now = Stopwatch.GetTimestamp();
+            // Include the gap to the first terminal frame, which may have skipped the whole peak.
+            double gapMs = Stopwatch.GetElapsedTime(previous, now).TotalMilliseconds;
+            MaxFrameGapMs = Math.Max(MaxFrameGapMs, gapMs);
+            observedWindowMs += gapMs;
+            previousFrame = inWindow ? now : null;
+            if (inWindow) Frames++;
+        }
+
+        // Four frames over a full short window indicate undersampling; four in a brief transition alone do not.
+        public bool IsSparse => MaxFrameGapMs > 45.0 || (Frames <= 4 && observedWindowMs >= 100.0);
+        public override string ToString() => $"采样 {Frames} 帧，maxFrameGapMs={MaxFrameGapMs:F1}";
+    }
+
+    sealed record JellyMotionSample(MotionFrameStats Frames, double PeakWidth, double MinX, double MaxX,
+        bool Moved, int Flips);
+
+    internal async Task CaptureNeonMotionAsync(string parent, string output, bool stretchTabForProbe = false,
+        bool stallCloseForProbe = false, bool shortCloseForProbe = false)
     {
         parent = Path.GetFullPath(parent);
         output = Path.GetFullPath(output);
@@ -25,7 +57,12 @@ public partial class MainWindow
         void Check(bool ok, string label)
         {
             if (!ok) throw new InvalidOperationException("动效验证失败：" + label);
-            checks.Add("PASS " + label);
+            Record("PASS " + label);
+        }
+
+        void Record(string line)
+        {
+            checks.Add(line);
             File.WriteAllLines(Path.Combine(output, "动效验收报告.txt"), checks, new UTF8Encoding(false));
         }
 
@@ -67,24 +104,57 @@ public partial class MainWindow
             }
         }
 
-        async Task<(double Min, double Max)> SampleOverAsync(Func<double> probe, int durationMs = 260,
-            Func<Task>? waitForTerminal = null)
+        async Task WatchFramesAsync(Action sample, Func<Task> observe, Action? trigger = null)
         {
-            double min = probe(), max = min;
+            TimeSpan? lastRenderTime = null;
+            bool armed = trigger == null;
             void OnFrame(object? sender, EventArgs args)
             {
-                double v = probe();
-                if (v < min) min = v;
-                if (v > max) max = v;
+                if (!armed || args is not RenderingEventArgs frame || frame.RenderingTime == lastRenderTime) return;
+                lastRenderTime = frame.RenderingTime;
+                sample();
             }
+
             CompositionTarget.Rendering += OnFrame;
             try
             {
-                await ObserveWindowAsync(durationMs);
-                if (waitForTerminal != null) await waitForTerminal();
+                if (trigger != null)
+                {
+                    await Idle();
+                    armed = true;
+                    trigger();
+                }
+                await observe();
             }
             finally { CompositionTarget.Rendering -= OnFrame; }
-            return (min, max);
+        }
+
+        async Task<(double Min, double Max, MotionFrameStats Frames)> SampleOverAsync(Func<double> probe,
+            int durationMs = 260, Func<Task>? waitForTerminal = null)
+        {
+            double min = probe(), max = min;
+            var frames = new MotionFrameStats();
+            frames.Start();
+            await WatchFramesAsync(() =>
+            {
+                frames.RecordFrame();
+                double v = probe();
+                min = Math.Min(min, v);
+                max = Math.Max(max, v);
+            }, async () =>
+            {
+                await ObserveWindowAsync(durationMs);
+                if (waitForTerminal != null) await waitForTerminal();
+            });
+            return (min, max, frames);
+        }
+
+        bool RetrySparseMotion(bool moved, MotionFrameStats frames, string label, string readings)
+        {
+            if (!moved || !frames.IsSparse) return false;
+
+            Record($"INFO {label}首轮发生渲染掉帧，按初始状态重采一次（{frames}，{readings}）");
+            return true;
         }
 
         // Setup clean isolated fixture at 1280x851 (client 1264x812, even dimensions for crisp H.264)
@@ -171,28 +241,104 @@ public partial class MainWindow
             // ----------------------------------------------------------------
             // TEST 3: Close Inspector (short slide-out + fade-out, list stays put!)
             // ----------------------------------------------------------------
-            view.CloseInspector();
+            if (stallCloseForProbe && shortCloseForProbe)
+                throw new ArgumentException("详情关闭的卡顿与短行程探针须独立运行。");
+
+            TimeSpan? closeStall = null;
+            void StartInspectorClose(bool injectStall)
+            {
+                double timeScale = NeonMotion.RecordingTimeScale;
+                try
+                {
+                    // Widen the probe's lead-in so a real frame is observed below 6px before blocking the UI thread.
+                    if (injectStall) NeonMotion.RecordingTimeScale = 8.0;
+                    var closeDuration = NeonMotion.ScaledMs(NeonMotion.InspectorCloseMs);
+                    closeStall = injectStall ? closeDuration + TimeSpan.FromMilliseconds(100) : null;
+                    view.CloseInspector();
+                    if (shortCloseForProbe)
+                    {
+                        // Keep the product fade and completion, but inject an undersized slide on every attempt.
+                        view.InspectorSlideTransform.BeginAnimation(TranslateTransform.XProperty,
+                            new DoubleAnimation(0.0, 3.0, closeDuration));
+                    }
+                }
+                finally { NeonMotion.RecordingTimeScale = timeScale; }
+            }
+
+            void InjectCloseStallAfterSample(double x)
+            {
+                if (closeStall is not { } duration || x <= 0.05 || x > 6.0) return;
+                closeStall = null;
+                Record($"INFO 详情关闭卡顿探针在位移 {x:F2}px 的采样帧后阻塞 UI {duration.TotalMilliseconds:F0}ms");
+                Thread.Sleep(duration);
+            }
+
+            async Task<(MotionFrameStats Frames, double MaxX, double MinOpacity)> SampleCloseAsync(bool injectStall)
+            {
+                var frames = new MotionFrameStats();
+                double maxX = 0.0, minOpacity = 1.0;
+                await WatchFramesAsync(() =>
+                {
+                    bool visible = view.IsInspectorVisuallyVisible;
+                    frames.RecordFrame(visible);
+                    if (!visible) return;
+
+                    double x = view.InspectorSlideTransform.X;
+                    maxX = Math.Max(maxX, x);
+                    minOpacity = Math.Min(minOpacity, view.InspectorPaneControl.Opacity);
+                    InjectCloseStallAfterSample(x);
+                }, async () =>
+                {
+                    await ObserveWindowAsync(260);
+                    await WaitForInspectorClosedAsync();
+                }, () =>
+                {
+                    frames.Start();
+                    StartInspectorClose(injectStall);
+                });
+                return (frames, maxX, minOpacity);
+            }
+
+            bool InspectorClosedCleanly() => !view.IsInspectorOpen && !view.IsInspectorVisuallyVisible &&
+                !view.IsInspectorClosing && view.SelectedModId == null;
+            bool InspectorScrollUnchanged() => Math.Abs(view.DeskScrollControl.VerticalOffset - scrollBaseline) < 1.0;
+
             if (!SystemParameters.HighContrast)
             {
-                double closeMaxX = 0, closeMinOp = 1.0;
-                int closeFrames = 0;
-                await SampleOverAsync(() =>
+                static bool PassedClose(double x, double opacity) => x > 6.0 && opacity < 0.85;
+                static string CloseReadings(double x, double opacity) => $"位移峰值 {x:F1}px，透明度降至 {opacity:F2}";
+
+                var (closeFrames, closeMaxX, closeMinOp) = await SampleCloseAsync(stallCloseForProbe);
+                string readings = CloseReadings(closeMaxX, closeMinOp);
+                bool passedClose = PassedClose(closeMaxX, closeMinOp);
+                if (stallCloseForProbe && (closeStall != null || passedClose || !closeFrames.IsSparse))
+                    throw new InvalidOperationException($"卡顿探针未使首轮详情关闭采样失败（{closeFrames}，{readings}）");
+
+                int retries = 0;
+                if (!passedClose && InspectorClosedCleanly() && InspectorScrollUnchanged() &&
+                    RetrySparseMotion(closeMaxX > 0.0 || closeMinOp < 1.0, closeFrames, "详情关闭", readings))
                 {
-                    if (view.IsInspectorVisuallyVisible)
-                    {
-                        closeFrames++;
-                        if (view.InspectorSlideTransform.X > closeMaxX) closeMaxX = view.InspectorSlideTransform.X;
-                        if (view.InspectorPaneControl.Opacity < closeMinOp) closeMinOp = view.InspectorPaneControl.Opacity;
-                    }
-                    return view.InspectorSlideTransform.X;
-                }, 260, WaitForInspectorClosedAsync);
-                Check(closeMaxX > 6.0 && closeMinOp < 0.85,
-                    $"详情关闭呈现短距离侧移淡出（采样 {closeFrames} 帧，位移峰值 {closeMaxX:F1}px，透明度降至 {closeMinOp:F2}）");
+                    view.SelectMod("HextechRunes");
+                    await WaitForInspectorOpenAsync();
+                    if (view.SelectedModId != "HextechRunes" || !InspectorScrollUnchanged())
+                        throw new InvalidOperationException("详情关闭重采前未恢复原选择和列表位置。");
+                    (closeFrames, closeMaxX, closeMinOp) = await SampleCloseAsync(injectStall: false);
+                    readings = CloseReadings(closeMaxX, closeMinOp);
+                    Record($"INFO 详情关闭第 2 次实测（{closeFrames}，{readings}）");
+                    retries = 1;
+                }
+                Check(PassedClose(closeMaxX, closeMinOp),
+                    $"详情关闭呈现短距离侧移淡出（{closeFrames}，{readings}，retry={retries}）");
+            }
+            else
+            {
+                if (stallCloseForProbe || shortCloseForProbe)
+                    throw new InvalidOperationException("详情关闭探针需要 Windows 高对比度关闭。");
+                view.CloseInspector();
             }
             await WaitForInspectorClosedAsync();
-            Check(!view.IsInspectorOpen && !view.IsInspectorVisuallyVisible && !view.IsInspectorClosing && view.SelectedModId == null,
-                "详情关闭完成后彻底收起（Collapsed），无残留状态");
-            Check(Math.Abs(view.DeskScrollControl.VerticalOffset - scrollBaseline) < 1.0,
+            Check(InspectorClosedCleanly(), "详情关闭完成后彻底收起（Collapsed），无残留状态");
+            Check(InspectorScrollUnchanged(),
                 $"详情关闭后列表未跳位（{scrollBaseline:F1}px → {view.DeskScrollControl.VerticalOffset:F1}px）");
 
             // ----------------------------------------------------------------
@@ -353,6 +499,67 @@ public partial class MainWindow
                 return 1.0;
             }
 
+            async Task<JellyMotionSample> SampleJellyAsync(Func<Border?> findKnob, Action toggle,
+                int durationMs, Func<Task> waitForTerminal)
+            {
+                var frames = new MotionFrameStats();
+                var originalKnob = findKnob();
+                int flips = 0;
+                bool moved = false, triggered = false, trackedFlip = false;
+                double peakWidth = NeonMotion.JellyKnobRestWidth;
+                double startX = 0.0, targetX = 0.0;
+                double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+
+                void OnJellyEvent(Border knob, string kind, bool from, bool to, double x)
+                {
+                    if (!triggered || kind != "flip") return;
+                    flips++;
+                    if (trackedFlip || !ReferenceEquals(knob, originalKnob)) return;
+
+                    trackedFlip = true;
+                    startX = x;
+                    targetX = to ? NeonMotion.JellyKnobRightX : NeonMotion.JellyKnobLeftX;
+                    frames.Start();
+                }
+
+                NeonMotion.DebugJellyEvent += OnJellyEvent;
+                try
+                {
+                    await WatchFramesAsync(() =>
+                    {
+                        if (!trackedFlip) return;
+                        var knob = findKnob();
+                        bool flipping = knob != null && NeonMotion.IsJellyFlipping(knob);
+                        frames.RecordFrame(flipping);
+                        if (!flipping || knob == null) return;
+
+                        double width = double.IsNaN(knob.Width) ? NeonMotion.JellyKnobRestWidth : knob.Width;
+                        double x = ReadTransformX(knob);
+                        peakWidth = Math.Max(peakWidth, width);
+                        minX = Math.Min(minX, x);
+                        maxX = Math.Max(maxX, x);
+                        moved |= width != NeonMotion.JellyKnobRestWidth || (x != startX && x != targetX);
+                    }, async () =>
+                    {
+                        await ObserveWindowAsync(durationMs);
+                        await waitForTerminal();
+                    }, () =>
+                    {
+                        triggered = true;
+                        toggle();
+                    });
+                }
+                finally { NeonMotion.DebugJellyEvent -= OnJellyEvent; }
+
+                return new JellyMotionSample(frames, peakWidth, minX, maxX, moved, flips);
+            }
+
+            static string JellyReadings(JellyMotionSample sample, double finalWidth) =>
+                $"峰值宽度 {sample.PeakWidth:F1}px → 稳定 {finalWidth:F1}px，滑移 X:{sample.MinX:F1}..{sample.MaxX:F1}px";
+
+            static bool JellyAtRest(Border? knob) => knob != null && !NeonMotion.IsJellyFlipping(knob) &&
+                Math.Abs(knob.Width - NeonMotion.JellyKnobRestWidth) < 0.25;
+
             static double TargetX(FrameworkElement indicator, FrameworkElement target)
             {
                 var canvas = VisualTreeHelper.GetParent(indicator);
@@ -372,7 +579,7 @@ public partial class MainWindow
             var acquireTab = Descendants<Button>(view.TopbarControl)
                 .Single(b => AutomationProperties.GetName(b) == "获取与更新");
             view.SwitchTab("acquire");
-            var (_, navMaxX) = await SampleOverAsync(() => ReadTransformX(view.NavActiveIndicatorControl), 280,
+            var (_, navMaxX, _) = await SampleOverAsync(() => ReadTransformX(view.NavActiveIndicatorControl), 280,
                 () => WaitForXAsync(view.NavActiveIndicatorControl, TargetX(view.NavActiveIndicatorControl, acquireTab) + 10.0, "获取与更新导航指示条"));
             double navXAcquire = ReadTransformX(view.NavActiveIndicatorControl);
             Check(navXAcquire > navXWorkbench + 60.0 && navMaxX > navXWorkbench + 60.0 && view.TopbarControl.RenderTransform == Transform.Identity,
@@ -415,44 +622,36 @@ public partial class MainWindow
                 if (cb == null) return null;
                 return Descendants<Canvas>(cb).SelectMany(c => c.Children.OfType<Border>()).FirstOrDefault();
             }
-            double jellyMaxWidth = NeonMotion.JellyKnobRestWidth;
-            double jellyMinX = double.MaxValue, jellyMaxX = double.MinValue;
-            int foundFrames = 0;
             var toggleProvider = (System.Windows.Automation.Provider.IToggleProvider)
                 new System.Windows.Automation.Peers.CheckBoxAutomationPeer(orphanSwitch);
             var originalKnob = FindOrphanKnob();
-            int orphanFlips = 0;
-            void CountFlip(Border knob, string kind, bool from, bool to, double x)
+
+            bool OrphanStateMatches(bool expected) => orphanSwitch.IsChecked == expected &&
+                view.CurrentSnapshot?.OrphanAutoStopEnabled == expected && OrphanPatchAutoStop.Enabled(NeonDataRoot) == expected;
+            bool SameOrphanKnob() => originalKnob != null && ReferenceEquals(originalKnob, FindOrphanKnob()) && orphanSwitch.IsLoaded;
+            Task WaitForOrphanKnobAsync() => WaitUntilSettledAsync(() => JellyAtRest(FindOrphanKnob()),
+                () => $"孤立补丁开关 width={FindOrphanKnob()?.Width:F3}");
+            async Task RestoreOrphanAsync()
             {
-                if (kind == "flip") orphanFlips++;
+                orphanSwitch.IsChecked = initialOrphan;
+                await WaitUntilSettledAsync(() => OrphanStateMatches(initialOrphan) && JellyAtRest(FindOrphanKnob()),
+                    () => $"恢复孤立补丁开关 enabled={view.CurrentSnapshot?.OrphanAutoStopEnabled}, width={FindOrphanKnob()?.Width:F3}");
             }
-            NeonMotion.DebugJellyEvent += CountFlip;
-            try
+
+            var orphanSample = await SampleJellyAsync(FindOrphanKnob, toggleProvider.Toggle, 430, WaitForOrphanKnobAsync);
+            if (!SystemParameters.HighContrast && orphanSample.PeakWidth <= 17.5 && orphanSample.Flips == 1 &&
+                SameOrphanKnob() && OrphanStateMatches(!initialOrphan) &&
+                RetrySparseMotion(orphanSample.Moved, orphanSample.Frames, "孤立补丁开关",
+                    JellyReadings(orphanSample, FindOrphanKnob()!.Width)))
             {
-                toggleProvider.Toggle();
-                await SampleOverAsync(() =>
-                {
-                    var k = FindOrphanKnob();
-                    if (k == null) return NeonMotion.JellyKnobRestWidth;
-                    foundFrames++;
-                    double w = double.IsNaN(k.Width) ? NeonMotion.JellyKnobRestWidth : k.Width;
-                    double kx = ReadTransformX(k);
-                    if (w > jellyMaxWidth) jellyMaxWidth = w;
-                    if (kx < jellyMinX) jellyMinX = kx;
-                    if (kx > jellyMaxX) jellyMaxX = kx;
-                    return w;
-                }, 430);
-                await WaitUntilSettledAsync(() => FindOrphanKnob() is { } knob &&
-                    Math.Abs(knob.Width - NeonMotion.JellyKnobRestWidth) < 0.25,
-                    () => $"孤立补丁开关 width={FindOrphanKnob()?.Width:F3}");
+                await RestoreOrphanAsync();
+                orphanSample = await SampleJellyAsync(FindOrphanKnob, toggleProvider.Toggle, 430, WaitForOrphanKnobAsync);
+                Record($"INFO 孤立补丁开关第 2 次实测（{orphanSample.Frames}，{JellyReadings(orphanSample, FindOrphanKnob()!.Width)}）");
             }
-            finally { NeonMotion.DebugJellyEvent -= CountFlip; }
-            var settledKnob = FindOrphanKnob();
-            Check(ReferenceEquals(originalKnob, settledKnob) && originalKnob != null && orphanSwitch.IsLoaded,
-                "保存孤立补丁设置后仍为原 CheckBox 和滑块");
-            Check(view.CurrentSnapshot?.OrphanAutoStopEnabled == !initialOrphan &&
-                  OrphanPatchAutoStop.Enabled(NeonDataRoot) == !initialOrphan, "保存后界面与持久设置同步");
-            if (!SystemParameters.HighContrast) Check(orphanFlips == 1, $"保存只启动一次翻转（{orphanFlips}）");
+
+            Check(SameOrphanKnob(), "保存孤立补丁设置后仍为原 CheckBox 和滑块");
+            Check(OrphanStateMatches(!initialOrphan), "保存后界面与持久设置同步");
+            if (!SystemParameters.HighContrast) Check(orphanSample.Flips == 1, $"保存只启动一次翻转（{orphanSample.Flips}）");
             using (var locked = File.Open(Path.Combine(NeonDataRoot, "自动停用补丁设置.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 toggleProvider.Toggle();
@@ -462,19 +661,13 @@ public partial class MainWindow
                 Check(Descendants<TextBlock>(view.ToastRackControl).Any(x => x.Text.Contains("保存自动停用设置失败")),
                     "原子保存失败时显示原因");
             }
-            double finalKnobW = settledKnob?.Width ?? 0.0;
+            double finalKnobW = FindOrphanKnob()?.Width ?? 0.0;
             if (!SystemParameters.HighContrast)
             {
-                Check(jellyMaxWidth > 17.5 && Math.Abs(finalKnobW - NeonMotion.JellyKnobRestWidth) < 0.25,
-                    $"果冻开关切换呈现中段拉长与回弹就位（采样 {foundFrames} 帧，峰值宽度 {jellyMaxWidth:F1}px → 稳定 {finalKnobW:F1}px，滑移 X:{jellyMinX:F1}..{jellyMaxX:F1}px）");
+                Check(orphanSample.PeakWidth > 17.5 && Math.Abs(finalKnobW - NeonMotion.JellyKnobRestWidth) < 0.25,
+                    $"果冻开关切换呈现中段拉长与回弹就位（{orphanSample.Frames}，{JellyReadings(orphanSample, finalKnobW)}）");
             }
-            // Restore original orphan auto-stop state cleanly
-            orphanSwitch = Descendants<CheckBox>(view.SecondaryTabHostControl)
-                .Single(c => (AutomationProperties.GetName(c) ?? "").Contains("自动停用孤立补丁"));
-            orphanSwitch.IsChecked = initialOrphan;
-            await WaitUntilSettledAsync(() => view.CurrentSnapshot?.OrphanAutoStopEnabled == initialOrphan &&
-                FindOrphanKnob() is { } knob && Math.Abs(knob.Width - NeonMotion.JellyKnobRestWidth) < 0.25,
-                () => $"恢复孤立补丁开关 enabled={view.CurrentSnapshot?.OrphanAutoStopEnabled}, width={FindOrphanKnob()?.Width:F3}");
+            await RestoreOrphanAsync();
             view.SwitchTab("workbench");
             await WaitForOpacityAsync(view.WorkbenchStageControl, "抽屉测试前返回工作台");
 
@@ -573,7 +766,7 @@ public partial class MainWindow
             modInventory = savedInvForReveal;
             report = savedRepForReveal;
             await RefreshNeonWorkbenchAsync(preserveViewport: false);
-            var (_, revealMaxOp) = await SampleOverAsync(() => view.LoadRevealPillControl.Opacity, 280,
+            var (_, revealMaxOp, _) = await SampleOverAsync(() => view.LoadRevealPillControl.Opacity, 280,
                 () => WaitUntilSettledAsync(() => view.IsLoadRevealVisible && view.LoadRevealPillControl.Opacity >= 0.98,
                     () => $"加载胶囊入场 visible={view.IsLoadRevealVisible}, opacity={view.LoadRevealPillControl.Opacity:F4}"));
             string revealText = string.Join(" ", Descendants<TextBlock>(view.LoadRevealPillControl).Select(t => t.Text));
@@ -607,40 +800,67 @@ public partial class MainWindow
             var rayToggleBtn = view.TryGetModRowToggleButton("Ray");
             var rayKnob = view.TryGetModRowToggleKnob("Ray");
             Check(rayToggleBtn != null && rayKnob != null, "可定位 Ray 列表行开关按钮与滑块实例");
-            double rowKnobPeakW = NeonMotion.JellyKnobRestWidth;
-            double rowKnobMinX = double.MaxValue, rowKnobMaxX = double.MinValue;
-            int rowFlipSamples = 0;
-            rayToggleBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rayToggleBtn));
-            await SampleOverAsync(() =>
+            Border? FindRayKnob() => view.TryGetModRowToggleKnob("Ray");
+            ManagedMod RayMod() => view.CurrentSnapshot!.AllRows.Single(r => r.Mod.Id == "Ray").Mod;
+            var initialRay = RayMod();
+
+            void ToggleRay()
             {
-                var k = view.TryGetModRowToggleKnob("Ray");
-                if (k == null) return NeonMotion.JellyKnobRestWidth;
-                rowFlipSamples++;
-                double w = double.IsNaN(k.Width) ? NeonMotion.JellyKnobRestWidth : k.Width;
-                double kx = ReadTransformX(k);
-                if (w > rowKnobPeakW) rowKnobPeakW = w;
-                if (kx < rowKnobMinX) rowKnobMinX = kx;
-                if (kx > rowKnobMaxX) rowKnobMaxX = kx;
-                return w;
-            }, 390);
-            await WaitForToggleAsync("Ray");
-            await WaitUntilSettledAsync(() => view.TryGetModRowToggleKnob("Ray") is { } knob &&
-                Math.Abs(knob.Width - NeonMotion.JellyKnobRestWidth) < 0.25,
-                () => $"Ray 停用 width={view.TryGetModRowToggleKnob("Ray")?.Width:F3}");
-            var settledRayKnob = view.TryGetModRowToggleKnob("Ray");
+                var button = view.TryGetModRowToggleButton("Ray") ?? throw new InvalidOperationException("Ray 开关按钮缺失。");
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
+            }
+            async Task WaitForRayAsync()
+            {
+                await WaitForToggleAsync("Ray");
+                await WaitUntilSettledAsync(() => JellyAtRest(FindRayKnob()),
+                    () => $"Ray 开关 width={FindRayKnob()?.Width:F3}");
+            }
+            async Task ResetRayFixtureAsync()
+            {
+                var disabledRay = RayMod();
+                if (!IsolatedNeonCapture || !initialRay.Enabled || disabledRay.Enabled || disabledRay.Storage is not { } slot)
+                    throw new InvalidOperationException("Ray 重采前没有可复原的隔离样本停用记录。");
+
+                // The fixture starts with Ray enabled despite a disabled dependency. Recreate that
+                // fixture state directly, then let the real watcher publish it before the next click.
+                await AwaitFixtureWriteAndWatchAsync(neonFixtureRoot!, () =>
+                {
+                    string payload = Path.GetRelativePath(slot, disabledRay.Folder);
+                    string receipt = Path.Combine(neonFixtureDataRoot!, $"motion-ray-{Guid.NewGuid():N}");
+                    Directory.Move(slot, receipt);
+                    try { Directory.Move(Path.Combine(receipt, payload), initialRay.Folder); }
+                    catch
+                    {
+                        Directory.Move(receipt, slot);
+                        throw;
+                    }
+                    return Task.CompletedTask;
+                });
+                await WaitForRayAsync();
+                if (!RayMod().Enabled || !ReferenceEquals(FindRayKnob(), rayKnob))
+                    throw new InvalidOperationException("Ray 重采前未恢复原启用状态和滑块。");
+            }
+
+            var raySample = await SampleJellyAsync(FindRayKnob, ToggleRay, 390, WaitForRayAsync);
+            if (!SystemParameters.HighContrast && raySample.PeakWidth <= 17.5 && initialRay.Enabled && !RayMod().Enabled &&
+                ReferenceEquals(FindRayKnob(), rayKnob) && view.TryGetModRowSlowBadge("Ray")?.Visibility != Visibility.Visible &&
+                RetrySparseMotion(raySample.Moved, raySample.Frames, "Ray 开关", JellyReadings(raySample, FindRayKnob()!.Width)))
+            {
+                await ResetRayFixtureAsync();
+                raySample = await SampleJellyAsync(FindRayKnob, ToggleRay, 390, WaitForRayAsync);
+                Record($"INFO Ray 开关第 2 次实测（{raySample.Frames}，{JellyReadings(raySample, FindRayKnob()!.Width)}）");
+            }
+
+            var settledRayKnob = FindRayKnob();
             Check(ReferenceEquals(settledRayKnob, rayKnob), "Ray 停用后仍为同一滑块");
             if (!SystemParameters.HighContrast)
             {
-                Check(rowKnobPeakW > 17.5, $"Ray 中段拉伸（{rowFlipSamples} 帧，峰值宽 {rowKnobPeakW:F1}px）");
+                Check(raySample.PeakWidth > 17.5, $"Ray 中段拉伸（{raySample.Frames}，峰值宽 {raySample.PeakWidth:F1}px）");
                 Check(Math.Abs((settledRayKnob?.Width ?? 0.0) - NeonMotion.JellyKnobRestWidth) < 0.25, "Ray 动画完成后宽度回稳");
             }
             Check(view.TryGetModRowSlowBadge("Ray")?.Visibility != Visibility.Visible, "Ray 完成后慢提示收起");
-            rayToggleBtn = view.TryGetModRowToggleButton("Ray");
-            rayToggleBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rayToggleBtn));
-            await WaitForToggleAsync("Ray");
-            await WaitUntilSettledAsync(() => view.TryGetModRowToggleKnob("Ray") is { } knob &&
-                Math.Abs(knob.Width - NeonMotion.JellyKnobRestWidth) < 0.25,
-                () => $"Ray 启用 width={view.TryGetModRowToggleKnob("Ray")?.Width:F3}");
+            ToggleRay();
+            await WaitForRayAsync();
             await Idle();
 
             // ----------------------------------------------------------------
@@ -650,19 +870,79 @@ public partial class MainWindow
                 .First(b => (AutomationProperties.GetName(b) ?? "").StartsWith(prefix, StringComparison.Ordinal));
 
             double pillStartX = ReadTransformX(view.FilterActivePillControl);
+            double pillStartWidth = view.FilterActivePillControl.ActualWidth;
             var charPillBtn = FindFilterBtn("角色与内容");
             var libPillBtn = FindFilterBtn("前置库");
 
             // 1) Click "角色与内容" then mid-flight redirect to "前置库"
-            charPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, charPillBtn));
-            double charTargetX = TargetX(view.FilterActivePillControl, charPillBtn);
-            await WaitUntilSettledAsync(() => ReadTransformX(view.FilterActivePillControl) > pillStartX + 5.0 &&
-                ReadTransformX(view.FilterActivePillControl) < charTargetX - 1.5,
-                () => $"胶囊半路转向 X={ReadTransformX(view.FilterActivePillControl):F2}, start={pillStartX:F2}, firstTarget={charTargetX:F2}",
-                timeoutMs: 600, pollMs: 10);
-            double midRedirectX = ReadTransformX(view.FilterActivePillControl);
-            libPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, libPillBtn));
-            Check(view.ActiveFilter == "lib", "连点分类筛选立即生效（ActiveFilter=lib），无需等动画结束");
+            async Task<(MotionFrameStats Frames, bool Moved, double MidX, double LastX, double TargetX, bool Redirected)>
+                SamplePillRedirectAsync()
+            {
+                var frames = new MotionFrameStats();
+                var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                double midX = double.NaN, lastX = pillStartX, targetX = 0.0;
+                bool moved = false, redirected = false;
+
+                await WatchFramesAsync(() =>
+                {
+                    if (finished.Task.IsCompleted) return;
+                    double x = ReadTransformX(view.FilterActivePillControl);
+                    lastX = x;
+                    bool atTarget = Math.Abs(x - targetX) < 1.5;
+                    frames.RecordFrame(!atTarget);
+                    moved |= !atTarget && x != pillStartX;
+                    if (x > pillStartX + 5.0 && x < targetX - 1.5)
+                    {
+                        midX = x;
+                        try
+                        {
+                            libPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, libPillBtn));
+                            redirected = view.ActiveFilter == "lib";
+                        }
+                        catch (Exception ex)
+                        {
+                            finished.SetException(ex);
+                            return;
+                        }
+                        finished.SetResult();
+                    }
+                    else if (atTarget) finished.SetResult();
+                }, async () =>
+                {
+                    Task observed = await Task.WhenAny(finished.Task, Task.Delay(600));
+                    await observed;
+                }, () =>
+                {
+                    frames.Start();
+                    charPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, charPillBtn));
+                    targetX = TargetX(view.FilterActivePillControl, charPillBtn);
+                });
+                return (frames, moved, midX, lastX, targetX, redirected);
+            }
+
+            static string PillReadings(double x, double targetX) => $"X={x:F2}px，首项目标={targetX:F2}px";
+            var pillSample = await SamplePillRedirectAsync();
+            if (double.IsNaN(pillSample.MidX) && view.ActiveFilter == "char-content" &&
+                RetrySparseMotion(pillSample.Moved, pillSample.Frames, "胶囊半路转向",
+                    PillReadings(pillSample.LastX, pillSample.TargetX)))
+            {
+                allPillBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, allPillBtn));
+                await WaitForOpacityAsync(view.DeskContentControl, "重采前返回全部筛选");
+                await WaitUntilSettledAsync(() => Math.Abs(ReadTransformX(view.FilterActivePillControl) - pillStartX) < 0.05 &&
+                    Math.Abs(view.FilterActivePillControl.ActualWidth - pillStartWidth) < 0.05,
+                    () => $"重采前全部筛选胶囊 X={ReadTransformX(view.FilterActivePillControl):F2}, width={view.FilterActivePillControl.ActualWidth:F2}");
+                if (view.ActiveFilter != "all")
+                    throw new InvalidOperationException("胶囊重采前未恢复全部筛选。");
+
+                pillSample = await SamplePillRedirectAsync();
+                Record($"INFO 胶囊半路转向第 2 次实测（{pillSample.Frames}，{PillReadings(pillSample.LastX, pillSample.TargetX)}）");
+            }
+
+            double midRedirectX = pillSample.MidX;
+            if (double.IsNaN(midRedirectX))
+                throw new InvalidOperationException($"动效验证失败：胶囊未命中半路转向窗口（{pillSample.Frames}，" +
+                    $"{PillReadings(pillSample.LastX, pillSample.TargetX)}，起点={pillStartX:F2}px）");
+            Check(pillSample.Redirected, "连点分类筛选立即生效（ActiveFilter=lib），无需等动画结束");
             await SampleOverAsync(() => ReadTransformX(view.FilterActivePillControl), 280);
             double libTargetX = TargetX(view.FilterActivePillControl, libPillBtn);
             await WaitUntilSettledAsync(() => Math.Abs(ReadTransformX(view.FilterActivePillControl) - libTargetX) < 1.5 &&
@@ -678,7 +958,7 @@ public partial class MainWindow
 
             // 2) Count-only refresh while on "lib": capsule stays put, does not jump/replay
             await RefreshNeonWorkbenchAsync(preserveViewport: true);
-            var (minDuringRefreshX, maxDuringRefreshX) = await SampleOverAsync(() => ReadTransformX(view.FilterActivePillControl), 180);
+            var (minDuringRefreshX, maxDuringRefreshX, _) = await SampleOverAsync(() => ReadTransformX(view.FilterActivePillControl), 180);
             Check(Math.Abs(minDuringRefreshX - pillLibX) < 1.0 && Math.Abs(maxDuringRefreshX - pillLibX) < 1.0,
                 $"仅计数/列表刷新时分类胶囊保持原地稳定不重播（X={minDuringRefreshX:F1}..{maxDuringRefreshX:F1}px）");
 

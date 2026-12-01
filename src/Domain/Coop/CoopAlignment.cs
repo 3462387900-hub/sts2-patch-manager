@@ -46,7 +46,7 @@ internal static class CoopAlignment
  public static async Task<CoopOutcome> ApplyAsync(BundleInstaller installer,PreparedPackage? package,CoopPlan plan,string? recoveryDataRoot=null)
  {
   // Rebuild every preflight before the first mutation, including selection closure.
-  var current=await PrepareAsync(installer,package,plan.Root,plan.Peer,plan.Requested);
+  var current=await PrepareAsync(installer,package,plan.Root,plan.Peer,plan.Requested,recoveryDataRoot);
   if(current.Token!=plan.Token)throw new InvalidOperationException("文件或清单已变化。没有执行本次方案，请重新预览。");
   string journal=BundleInstaller.Child(installer.DataRoot,"联机对齐记录/"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")+".json");Directory.CreateDirectory(Path.GetDirectoryName(journal)!);
   var completed=new List<string>();string? error=null;string phase="准备执行";string backup="";
