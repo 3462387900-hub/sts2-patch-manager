@@ -73,7 +73,7 @@ public partial class MainWindow
   }
   try
   {
-   if(rememberEnvironment)UiThemes.Save(installer.DataRoot,theme);
+   if(rememberEnvironment)UiThemes.Save(NeonDataRoot,theme);
   }
   catch(Exception e)
   {

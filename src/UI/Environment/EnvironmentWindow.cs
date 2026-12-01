@@ -5,7 +5,7 @@ namespace SpirePatch;
 public partial class MainWindow
 {
  bool rememberEnvironment;
- string SettingsPath=>Path.Combine(installer.DataRoot,"偏好.json");
+ string SettingsPath=>Path.Combine(NeonDataRoot,"偏好.json");
  List<GameCandidate> gameCandidates=[];
  string locateStatus="检查 Steam 库、上次使用的目录和常用安装位置。";
  GameEnvironmentSessionService? environmentSession;

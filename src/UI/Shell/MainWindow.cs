@@ -20,10 +20,15 @@ public partial class MainWindow : Window
  IReadOnlyList<OnlinePatch> scannedCatalog=Catalog.Bundled;
  string page="总览",filter="全部",query=""; string? lastDiagnosis;
  public MainWindow(bool onlineStartup=true,ManagerUpdates? updates=null)
+  : this(onlineStartup,updates,null) { }
+
+ internal MainWindow(bool onlineStartup,ManagerUpdates? updates,string? isolatedStartupDataRoot)
  {
+  neonFixtureDataRoot=isolatedStartupDataRoot;
+  if(isolatedStartupDataRoot!=null)neonOverrideLifecycleEvidence=LifecycleEvidenceSource.Empty;
   rememberEnvironment=onlineStartup;if(updates!=null)managerUpdates=updates;
-   managerUpdateChannel=onlineStartup?ManagerUpdates.LoadChannel(installer.DataRoot):ManagerUpdateChannel.Stable;
-   uiTheme=onlineStartup?UiThemes.Load(installer.DataRoot):UiThemes.Workspace;
+   managerUpdateChannel=onlineStartup?ManagerUpdates.LoadChannel(NeonDataRoot):ManagerUpdateChannel.Stable;
+   uiTheme=onlineStartup?UiThemes.Load(NeonDataRoot):UiThemes.Workspace;
    UiThemes.Active=uiTheme;
   Title="尖塔修补站 · "+ManagerUpdates.CurrentVersion;Width=1280;Height=850;MinWidth=1020;MinHeight=720;
   try{Icon=BitmapFrame.Create(new Uri("pack://application:,,,/assets/SpirePatch.ico",UriKind.Absolute));}catch{}
@@ -112,7 +117,7 @@ public partial class MainWindow : Window
    if(UiThemes.IsNeon)ShowNeonWorkbench();else ShowOverview();
    Loaded+=async(_,_)=>
    {
-    _=CheckManagerUpdatesAsync(false);
+    if(isolatedStartupDataRoot==null)_=CheckManagerUpdatesAsync(false);
     await LocateGameAsync(true);
     if(UiThemes.IsNeon)
     {

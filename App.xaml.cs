@@ -13,7 +13,8 @@ public partial class App : Application
     }
     static bool IsNeonOffscreenCheck(string arg) => arg is "--capture-neon-exit-probe" or "--capture-neon-motion"
         or "--capture-neon-toggle-repro" or "--capture-neon-workbench" or "--neon-p1-self-test"
-        or "--neon-p2-self-test" or "--neon-perf-self-test" or "--neon-session-scan-self-test";
+        or "--neon-p2-self-test" or "--neon-perf-self-test" or "--neon-session-scan-self-test"
+        or "--neon-recovery-r1-r2-self-test" or "--neon-recovery-r1-r2-cold";
 
     async Task ShutdownNeonCheckAsync(int exitCode)
     {
@@ -80,6 +81,25 @@ public partial class App : Application
             if(e.Args.Contains("--online-check")) { using var source=new OnlineSource();using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));var data=await source.LoadAsync(timeout.Token);var destination=Path.Combine(Path.GetDirectoryName(e.Args.Last())!,data.Bundle.FileName);await source.DownloadAsync(data.Bundle,destination,ct:timeout.Token);File.WriteAllText(e.Args.Last(),System.Text.Json.JsonSerializer.Serialize(new{count=data.Patches.Count,data.Commit,download=destination,sha256=Catalog.Hash(destination),anonymous=true}));Shutdown(0);return; }
             if(e.Args.Contains("--online-scan-check")) { using var source=new OnlineSource();var catalog=await source.LoadAsync();var report=await Task.Run(()=>Catalog.Scan(e.Args[1],catalog.Patches,catalog.Commit));File.WriteAllText(e.Args.Last(),System.Text.Json.JsonSerializer.Serialize(report,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));Shutdown(0);return; }
             if(e.Args.Contains("--scan-check")) { var report=await Task.Run(()=>Catalog.Scan(e.Args[1])); File.WriteAllText(e.Args.Last(),System.Text.Json.JsonSerializer.Serialize(report,new System.Text.Json.JsonSerializerOptions{WriteIndented=true})); Shutdown(0);return; }
+            if(e.Args is ["--neon-recovery-r1-r2-stage", var casePath, var recoveryCase])
+            {
+                NeonRecoveryR1R2Checks.Stage(casePath, recoveryCase);
+                Shutdown(0); return;
+            }
+            if(e.Args is ["--neon-recovery-r1-r2-cold", var coldPath, var probe])
+            {
+                var fixture=NeonRecoveryR1R2Checks.Load(coldPath);
+                var cold=new MainWindow(true, null, fixture.DataRoot) { NeonOffscreenCheck = true }; MainWindow=cold;
+                cold.WindowStartupLocation=WindowStartupLocation.Manual; cold.Left=-15000; cold.Top=-15000; cold.ShowActivated=false;
+                cold.Show();
+                await cold.CheckColdRecoveryAsync(fixture, probe);
+                await ShutdownNeonCheckAsync(0); return;
+            }
+            if(e.Args.Contains("--neon-recovery-r1-r2-self-test"))
+            {
+                await NeonRecoveryR1R2Checks.RunAsync(e.Args.Last(), e.Args.FirstOrDefault(a => a.StartsWith("--probe-", StringComparison.Ordinal)));
+                Shutdown(0); return;
+            }
             if(e.Args.Contains("--neon-session-scan-self-test"))
             {
                 var testWindow=new MainWindow(onlineStartup:false) { NeonOffscreenCheck = true };MainWindow=testWindow;
