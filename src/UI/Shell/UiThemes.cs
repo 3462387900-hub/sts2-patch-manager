@@ -11,7 +11,7 @@ internal static class UiThemes
  internal const string Workspace="workspace";
  internal const string Neon="neon";
  internal const string FileName="界面主题.json";
- static string active=Workspace;
+ static string active=Neon;
  internal static string Active
  {
   get=>active;
@@ -32,12 +32,12 @@ internal static class UiThemes
   try
   {
    string file=SettingsPath(root);
-   if(!File.Exists(file))return Workspace;
+   if(!File.Exists(file))return Neon;
    var pref=JsonSerializer.Deserialize<UiThemePreference>(File.ReadAllText(file));
    if(pref?.Schema==1&&pref.Theme is Classic or Workspace or Neon)return pref.Theme;
   }
   catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException){}
-  return Workspace; // A corrupted preference cannot prevent the app from starting.
+  return Neon; // A corrupted preference cannot prevent the app from starting.
  }
 
  internal static void Save(string root,string theme)

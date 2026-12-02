@@ -25,14 +25,19 @@ public partial class MainWindow
         try
         {
             string theme = Path.Combine(parent, "theme");
-            Check(UiThemes.Load(theme) == UiThemes.Workspace, "P2-05 first launch Workspace");
+            Check(UiThemes.Load(theme) == UiThemes.Neon, "P2-05 first launch Neon");
             foreach (string choice in new[] { UiThemes.Classic, UiThemes.Workspace, UiThemes.Neon })
             {
                 UiThemes.Save(theme, choice);
                 Check(UiThemes.Load(theme) == choice, "P2-05 persisted " + choice);
             }
             File.WriteAllText(UiThemes.SettingsPath(theme), "{");
-            Check(UiThemes.Load(theme) == UiThemes.Workspace, "P2-05 corrupt preference fallback");
+            Check(UiThemes.Load(theme) == UiThemes.Neon, "P2-05 corrupt preference fallback");
+            foreach (var pref in new[] { new UiThemePreference(1, "atlas-native"), new(1, "unknown"), new(2, UiThemes.Classic) })
+            {
+                File.WriteAllText(UiThemes.SettingsPath(theme), JsonSerializer.Serialize(pref));
+                Check(UiThemes.Load(theme) == UiThemes.Neon, $"P2-05 fallback {pref.Schema}/{pref.Theme}");
+            }
             string root = await SetupNeonIsolatedFixtureAsync(parent);
             var view = neonWorkbenchView!;
             neonTestHoldRescan = true;

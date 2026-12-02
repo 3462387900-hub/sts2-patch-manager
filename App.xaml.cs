@@ -14,7 +14,7 @@ public partial class App : Application
     static bool IsNeonOffscreenCheck(string arg) => arg is "--capture-neon-exit-probe" or "--capture-neon-motion"
         or "--capture-neon-toggle-repro" or "--capture-neon-workbench" or "--neon-p1-self-test"
         or "--neon-p2-self-test" or "--neon-perf-self-test" or "--neon-session-scan-self-test"
-        or "--neon-recovery-r1-r2-self-test" or "--neon-recovery-r1-r2-cold" or "--neon-core-business-self-test" or "--neon-decouple-self-test";
+        or "--neon-recovery-r1-r2-self-test" or "--neon-recovery-r1-r2-cold" or "--neon-core-business-self-test" or "--neon-decouple-self-test" or "--neon-default-theme-self-test";
 
     async Task ShutdownNeonCheckAsync(int exitCode)
     {
@@ -102,6 +102,12 @@ public partial class App : Application
             if(e.Args.Contains("--neon-recovery-r1-r2-self-test"))
             {
                 await NeonRecoveryR1R2Checks.RunAsync(e.Args.Last(), e.Args.FirstOrDefault(a => a.StartsWith("--probe-", StringComparison.Ordinal)));
+                Shutdown(0); return;
+            }
+            if(e.Args is ["--neon-default-theme-self-test", var defaultThemeReport])
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                await SpirePatch.MainWindow.CheckDefaultThemeAsync(defaultThemeReport);
                 Shutdown(0); return;
             }
             if(e.Args is ["--neon-decouple-self-test", var decoupleReport])
