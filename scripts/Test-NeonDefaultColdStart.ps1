@@ -30,6 +30,21 @@ function Wait-Control($window, $name) {
     } while ($timer.Elapsed.TotalSeconds -lt 20)
     throw "Missing UIA control: $name"
 }
+function Find-SpirePatchWindow($processId) {
+    $condition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty, $processId)
+    $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+        [Windows.Automation.TreeScope]::Children, $condition)
+    foreach ($window in $windows) {
+        try {
+            if ($window.Current.Name -like '*尖塔修补站*' -and $window.Current.ProcessId -eq $processId) {
+                return $window
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] {
+            # A transient desktop window can disappear during enumeration.
+        }
+    }
+}
 function Test-Launch($bin, $case, $phase, $expected, $file) {
     $before = Get-ThemeHash $file
     $info = [Diagnostics.ProcessStartInfo]::new()
@@ -37,15 +52,15 @@ function Test-Launch($bin, $case, $phase, $expected, $file) {
     $info.WorkingDirectory = $bin
     $info.UseShellExecute = $false
     $p = [Diagnostics.Process]::Start($info) # Arguments is the empty string.
+    $win = $null
     try {
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        do {
-            $p.Refresh()
-            if ($p.HasExited -or $clock.Elapsed.TotalSeconds -gt 30) { throw "Window failed to open: $case" }
+        while (!$p.HasExited -and $clock.Elapsed.TotalSeconds -lt 30) {
+            $win = Find-SpirePatchWindow $p.Id
+            if ($win) { break }
             Start-Sleep -Milliseconds 100
-        } until ($p.MainWindowHandle -ne [IntPtr]::Zero)
-        $win = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-        if ($win.Current.ProcessId -ne $p.Id) { throw "Unexpected UIA process" }
+        }
+        if (!$win) { throw "Window failed to open: $phase/$case" }
         $shown = Get-ThemeHash $file
         $title = $win.Current.Name
         $backWidth = $null
@@ -68,7 +83,8 @@ function Test-Launch($bin, $case, $phase, $expected, $file) {
             $detail = (Wait-Control $win $label).Current.Name
         }
 
-        if (!$p.CloseMainWindow() -or !$p.WaitForExit(30000)) { throw "Window failed to close: $case" }
+        $win.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        if (!$p.WaitForExit(30000)) { throw "Window failed to close: $phase/$case" }
         $after = Get-ThemeHash $file
         $errorFile = Test-Path -LiteralPath (Join-Path $bin 'startup-error.txt')
         $residual = @(Get-Process -Id $p.Id -ErrorAction SilentlyContinue).Count
@@ -80,7 +96,18 @@ function Test-Launch($bin, $case, $phase, $expected, $file) {
             beforeExists=($null -ne $before); before=$before; shown=$shown; after=$after; afterExists=($null -ne $after)
             exit=$p.ExitCode; residual=$residual; startupError=$errorFile}
     } finally {
-        if (!$p.HasExited) { [void]$p.CloseMainWindow(); if (!$p.WaitForExit(5000)) { $p.Kill(); $p.WaitForExit() } }
+        if (!$p.HasExited) {
+            try {
+                if (!$win) { $win = Find-SpirePatchWindow $p.Id }
+                if ($win) { $win.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close() }
+            } catch {
+                Write-Verbose "UIA cleanup failed: $_"
+            }
+            if (!$p.WaitForExit(5000)) {
+                $p.Kill()
+                $p.WaitForExit()
+            }
+        }
         $p.Dispose()
     }
 }

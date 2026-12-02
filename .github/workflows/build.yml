@@ -28,7 +28,7 @@ jobs:
           } | Select-Object -First 1
           if ($null -eq $helper) { throw "Fixture helper was not found." }
           $scriptPath = $helper.FullName
-          foreach ($path in @($scriptPath, './scripts/Test-NeonCaptureExit.ps1', './scripts/打包.ps1')) {
+          foreach ($path in @($scriptPath, './scripts/Test-NeonCaptureExit.ps1', './scripts/Test-NeonDefaultColdStart.ps1', './scripts/打包.ps1')) {
             $resolved = (Resolve-Path -LiteralPath $path).Path
             $tokens = $null
             $parseErrors = $null
