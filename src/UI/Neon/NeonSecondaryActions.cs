@@ -449,6 +449,13 @@ public partial class MainWindow
         IsolatedNeonCapture ? new BundleInstaller(NeonDataRoot) :
         throw new InvalidOperationException("补丁安装器隔离样本与当前目录不一致。");
 
+    void NeonDeferWriteQuietPeriod(NeonScanStamp session)
+    {
+        if (SameNeonSession(session) &&
+            string.Equals(modFileWatcher.CurrentRoot, session.Root, StringComparison.OrdinalIgnoreCase))
+            modFileWatcher.DeferQuietPeriod();
+    }
+
     async Task NeonConfirmPatchTransactionAsync(InstallResult preview, NeonScanStamp? previewSession = null)
     {
         using var ioScope = CoordinateNeonRootIo();
@@ -472,13 +479,12 @@ public partial class MainWindow
             catch (Exception ex)
             {
                 if (!NeonPreviewRootCurrent(session.Root, session.RootEpoch)) return;
-                modFileWatcher.DeferQuietPeriod();
                 NeonPublishWriteReceipt(new(NeonWriteState.NotCommitted, $"{operation}未能确认完成：{ex.Message}"));
                 return;
             }
 
             if (!NeonPreviewRootCurrent(session.Root, session.RootEpoch)) return;
-            modFileWatcher.DeferQuietPeriod();
+            NeonDeferWriteQuietPeriod(session);
             lastInstallResult = result;
             ClearCoop();
             ClearSelection();
@@ -521,6 +527,7 @@ public partial class MainWindow
         }
         finally
         {
+            NeonDeferWriteQuietPeriod(session);
             busy = false;
             transactionWriting = false;
             if (NeonPreviewRootCurrent(session.Root, session.RootEpoch))
@@ -1119,6 +1126,8 @@ public partial class MainWindow
             session.DiscardPreview();
             return;
         }
+        var writeSession = NeonCaptureScanStamp(gameRoot);
+        bool applyStarted = false;
         busy = true;
         transactionWriting = true;
         localZipOperationCancellation?.Cancel();
@@ -1128,6 +1137,7 @@ public partial class MainWindow
         {
             var safety = await NeonSnapshotWorkflow(gameRoot).CreateAsync("导入前自动保护", cts.Token);
             var chosenPolicy = readPolicy();
+            applyStarted = true;
             var result = await session.ApplyAsync(
                 (confirmation, _) => Task.FromResult(new LocalZipApplyDecision(
                     gameRoot.Equals(selectedInstallRoot, StringComparison.OrdinalIgnoreCase) &&
@@ -1135,7 +1145,7 @@ public partial class MainWindow
                     confirmation.Preview.Token.Equals(preview.Token, StringComparison.Ordinal) &&
                     confirmation.Preview.CanInstallNew,
                     chosenPolicy)),
-                () => modFileWatcher.DeferQuietPeriod(),
+                () => NeonDeferWriteQuietPeriod(writeSession),
                 progress => Dispatcher.BeginInvoke(() =>
                 {
                     if (!gameRoot.Equals(selectedInstallRoot, StringComparison.OrdinalIgnoreCase)) return;
@@ -1150,7 +1160,7 @@ public partial class MainWindow
             {
                 NeonSetRecoveryFailure(gameRoot, NeonZipRecoveryKind, session.TransactionLogDirectory, summary);
                 var recovery = await Task.Run(() => session.RecoverPendingTransactions(
-                    gameRoot, () => modFileWatcher.DeferQuietPeriod()));
+                    gameRoot, () => NeonDeferWriteQuietPeriod(writeSession)));
                 var recPlan = HandleLocalZipRecoveryReport(gameRoot, recovery, session.TransactionLogDirectory);
                 NeonRecordRecoveryStatus(gameRoot, new(NeonZipRecoveryKind, session.TransactionLogDirectory,
                     recovery.HasPendingRecovery || localZipRecoveryBlocked
@@ -1174,7 +1184,7 @@ public partial class MainWindow
             {
                 report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; lastInstallResult = null;
                 await NeonScanAndPublishAsync(gameRoot);
-                modFileWatcher.DeferQuietPeriod();
+                NeonDeferWriteQuietPeriod(writeSession);
             }
 
             RecordNeonActivity("install", result.Success
@@ -1190,6 +1200,7 @@ public partial class MainWindow
         }
         finally
         {
+            if (applyStarted) NeonDeferWriteQuietPeriod(writeSession);
             if (ReferenceEquals(localZipOperationCancellation, cts))
                 localZipOperationCancellation = null;
             busy = false;
@@ -1435,7 +1446,8 @@ public partial class MainWindow
     async Task NeonConfirmCoopApplyAsync(CoopWorkflowPreparedPlan prepared)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || !NeonCanWrite(selectedInstallRoot)) return;
+        if (busy || transactionWriting || selectedInstallRoot is not { } root || !NeonCanWrite(root)) return;
+        var comparisonStamp = NeonCaptureScanStamp(root);
         busy = true;
         transactionWriting = true;
         coopPlan = null;
@@ -1443,11 +1455,10 @@ public partial class MainWindow
         string? savedLabel = neonCoopPeerLabel;
         try
         {
-            var comparisonStamp = selectedInstallRoot is { } coopRoot ? NeonCaptureScanStamp(coopRoot) : (NeonScanStamp?)null;
             var applied = await CoopWorkflow.ApplyAsync(prepared, CurrentCoopContext());
-            modFileWatcher.DeferQuietPeriod();
+            NeonDeferWriteQuietPeriod(comparisonStamp);
             var outcome = applied.Outcome;
-            bool comparisonCurrent = comparisonStamp.HasValue && NeonScanStampCurrent(comparisonStamp.Value);
+            bool comparisonCurrent = NeonScanStampCurrent(comparisonStamp);
             if (!comparisonCurrent) NeonRejectStaleScan();
             if (applied.Comparison != null && comparisonCurrent)
             {
@@ -1482,6 +1493,7 @@ public partial class MainWindow
         }
         finally
         {
+            NeonDeferWriteQuietPeriod(comparisonStamp);
             busy = false;
             transactionWriting = false;
             RefreshNeonWorkbench(preserveViewport: true);
@@ -1603,7 +1615,7 @@ public partial class MainWindow
         {
             var workflowResult = await NeonSnapshotWorkflow(gameRoot).ConfirmRestoreAsync(preview, previousIds);
             if (!NeonPreviewRootCurrent(gameRoot, session.RootEpoch)) return;
-            modFileWatcher.DeferQuietPeriod();
+            NeonDeferWriteQuietPeriod(session);
             var result = workflowResult.Restore;
             InvalidateLifecycle("MOD 环境已恢复至历史快照，旧的补丁健康结论已自动失效，请重新核验。");
             report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; lastInstallResult = null; modTogglePreview = null;
@@ -1635,6 +1647,7 @@ public partial class MainWindow
         }
         finally
         {
+            NeonDeferWriteQuietPeriod(session);
             busy = false;
             transactionWriting = false;
             if (NeonPreviewRootCurrent(gameRoot, session.RootEpoch))

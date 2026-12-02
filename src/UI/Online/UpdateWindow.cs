@@ -187,7 +187,7 @@ public partial class MainWindow
     return;
    }
 
-   var approve=MessageBox.Show(this,$"预计释放 {size} MiB，包含 {preview.Jobs} 个历史更新任务和 {preview.Downloads} 个旧 ZIP。\\n\\n最近一次成功更新的回滚记录、个人设置、MOD 和游戏文件会保留。清理后的历史更新任务不可恢复。\\n\\n确认清理吗？",
+   var approve=MessageBox.Show(this,$"预计释放 {size} MiB，包含 {preview.Jobs} 个历史更新任务和 {preview.Downloads} 个旧 ZIP。\n\n最近一次成功更新的回滚记录、个人设置、MOD 和游戏文件会保留。清理后的历史更新任务不可恢复。\n\n确认清理吗？",
     "确认清理旧版本文件",MessageBoxButton.YesNo,MessageBoxImage.Warning);
    if(approve!=MessageBoxResult.Yes)managerCleanupStatus="已取消清理，所有文件保持不变。";
    else if(!ManagerCleanupCanContinue)managerCleanupStatus="正在处理其他操作，请完成后重新预览清理。";

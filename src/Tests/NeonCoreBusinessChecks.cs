@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
@@ -28,20 +29,46 @@ public partial class MainWindow
 
         try
         {
-            async Task RunFixtureAsync(string name, Func<string, string, NeonWorkbenchView, Task> run)
+            var quietSignal = new object();
+            ModFileWatchQuietEventArgs? lastQuiet = null;
+            void NoteQuiet(object? sender, ModFileWatchQuietEventArgs quiet)
+            {
+                lock (quietSignal)
+                {
+                    if (lastQuiet == null || quiet.Session > lastQuiet.Session ||
+                        (quiet.Session == lastQuiet.Session && quiet.Version >= lastQuiet.Version))
+                        lastQuiet = quiet;
+                }
+            }
+
+            async Task RunFixtureAsync(string name, Func<string, string, NeonWorkbenchView, Func<Task>, Task> run)
             {
                 string evidence = Path.Combine(parent, name);
                 string root = await SetupNeonIsolatedFixtureAsync(evidence);
+                bool SawNativeQuiet(int generation)
+                {
+                    if (generation == 0) return true;
+                    ModFileWatchQuietEventArgs? quiet;
+                    lock (quietSignal) quiet = lastQuiet;
+                    return quiet != null && quiet.Root == root && quiet.Version == generation &&
+                        modFileWatcher.IsSession(quiet.Session);
+                }
+
                 Log($"INFO {name} game={root} data={NeonDataRoot} pid={Environment.ProcessId}");
                 Check(IsolatedNeonCapture && NeonRecoveryChecked(root), $"{name} 隔离游戏已挂载并通过三类事务恢复检查");
-                await run(root, evidence, neonWorkbenchView!);
+                await run(root, evidence, neonWorkbenchView!, () => SettleCoreBusinessWatchAsync(root, SawNativeQuiet));
                 await SettleToggleWorkAsync();
             }
 
-            await RunFixtureAsync("snapshot", (root, evidence, view) => CheckCoreSnapshotRestoreAsync(root, evidence, view, Check));
-            await RunFixtureAsync("retirement", (root, evidence, view) => CheckCorePatchRetirementAsync(root, evidence, view, Check));
-            await RunFixtureAsync("patch", (root, evidence, view) => CheckCorePatchBatchAsync(root, evidence, view, Check));
-            await RunFixtureAsync("cleanup", (_, evidence, view) => CheckCoreManagerCleanupAsync(evidence, view, Check));
+            modFileWatcher.QuietPeriodElapsed += NoteQuiet;
+            try
+            {
+                await RunFixtureAsync("snapshot", (root, evidence, view, settle) => CheckCoreSnapshotRestoreAsync(root, evidence, view, Check, settle));
+                await RunFixtureAsync("retirement", (root, evidence, view, settle) => CheckCorePatchRetirementAsync(root, evidence, view, Check, settle));
+                await RunFixtureAsync("patch", (root, evidence, view, settle) => CheckCorePatchBatchAsync(root, evidence, view, Check, settle));
+                await RunFixtureAsync("cleanup", (_, evidence, view, _) => CheckCoreManagerCleanupAsync(evidence, view, Check));
+            }
+            finally { modFileWatcher.QuietPeriodElapsed -= NoteQuiet; }
         }
         catch (Exception ex)
         {
@@ -49,6 +76,60 @@ public partial class MainWindow
             throw;
         }
         finally { CloseModWatch(); }
+    }
+
+    async Task SettleCoreBusinessWatchAsync(string root, Func<int, bool> sawNativeQuiet)
+    {
+        // Wait through a full 850 ms native debounce window, with headroom for events
+        // delivered after the write or after an inventory scan has already published.
+        var stable = Stopwatch.StartNew();
+        var deadline = Stopwatch.StartNew();
+        int observedGeneration = modFileWatcher.ChangeVersion;
+        int refreshedGeneration = -1;
+        while (deadline.Elapsed < TimeSpan.FromSeconds(25))
+        {
+            await NeonWorkbenchIdleAsync();
+            if (!NeonRootMatches(root) || !string.Equals(modFileWatcher.CurrentRoot, root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"等待静默时隔离监测目录已切换：{root}");
+
+            int generation = modFileWatcher.ChangeVersion;
+            if (generation != observedGeneration || !sawNativeQuiet(generation) || ToggleWorkPending() || neonDrainPosted)
+                stable.Restart();
+            observedGeneration = generation;
+
+            if (stable.ElapsedMilliseconds >= 1000)
+            {
+                if (!modInventoryDirty && modInventoryCleanVersion == generation &&
+                    modFileWatcher.ChangeVersion == generation) return;
+
+                // An earlier scan may have failed. Only request a real refresh after
+                // native quiet and queue drain, and at most once for this generation.
+                if (refreshedGeneration != generation)
+                {
+                    refreshedGeneration = generation;
+                    await RefreshModsAsync();
+                    stable.Restart();
+                }
+            }
+            await Task.Delay(40);
+        }
+
+        throw new TimeoutException($"隔离写入后监测未归静：{CoreBusinessPreviewState()}，" +
+            $"原生静默={sawNativeQuiet(observedGeneration)}，已扫描世代={modInventoryCleanVersion}，根={root}");
+    }
+
+    bool CoreBusinessPreviewReady(NeonWorkbenchView view) => view.IsModalOpen &&
+        !busy && !transactionWriting && !modInventoryDirty && !ToggleWorkPending() && !neonDrainPosted &&
+        modInventoryCleanVersion == modFileWatcher.ChangeVersion;
+
+    string CoreBusinessPreviewState() =>
+        $"busy={busy}, dirty={modInventoryDirty}, writing={transactionWriting}, pending={ToggleWorkPending() || neonDrainPosted}, " +
+        $"generation={modFileWatcher.ChangeVersion}";
+
+    void RequireCoreBusinessPreviewReady(NeonWorkbenchView view)
+    {
+        if (!CoreBusinessPreviewReady(view))
+            throw new InvalidOperationException($"确认前预览或监测状态已变化：{CoreBusinessPreviewState()}");
     }
 
     static void CoreBusinessJson(string path, object value) =>
@@ -82,7 +163,8 @@ public partial class MainWindow
         return payload;
     }
 
-    async Task CheckCoreSnapshotRestoreAsync(string root, string evidence, NeonWorkbenchView view, Action<bool, string> check)
+    async Task CheckCoreSnapshotRestoreAsync(string root, string evidence, NeonWorkbenchView view,
+        Action<bool, string> check, Func<Task> settleWatch)
     {
         string[] Disk() => CoreBusinessTree(root, "mods", ModManager.StorageName);
         var original = Disk();
@@ -105,11 +187,9 @@ public partial class MainWindow
 
         async Task Preview(string id)
         {
-            await SettleToggleWorkAsync(alsoPending: () => modInventoryDirty);
-            if (modInventoryDirty) await RefreshModsAsync();
-            await SettleToggleWorkAsync();
+            await settleWatch();
             await NeonPreviewEnvironmentRestoreAsync(id);
-            await NeonWorkbenchIdleAsync();
+            await settleWatch();
         }
 
         neonTestBeforePreviewGameCheck = () =>
@@ -127,7 +207,7 @@ public partial class MainWindow
 
         await Preview(initial.Id);
         string previewText = CoreBusinessText(view.ModalBackdropControl);
-        check(view.IsModalOpen && previewText.Contains("当前移除") && previewText.Contains("确认并恢复此环境"),
+        check(CoreBusinessPreviewReady(view) && previewText.Contains("当前移除") && previewText.Contains("确认并恢复此环境"),
             "环境快照实际预览打开差异与恢复确认");
         view.ClearToasts();
         transactionWriting = true;
@@ -155,7 +235,7 @@ public partial class MainWindow
         CoreBusinessJson(Path.Combine(evidence, "snapshot-preview.json"), diff);
         check(diff.ChangedFiles > 0 && diff.RemovedFiles > 0, "恢复预览记录真实替换与移除计数");
         await Preview(initial.Id);
-        check(view.IsModalOpen, "恢复确认模态可重新打开");
+        check(CoreBusinessPreviewReady(view), $"恢复确认模态可重新打开（{CoreBusinessPreviewState()}）");
         await view.ConfirmTransactionModalAsync();
         var safety = ModEnvironmentSnapshots.List(root, NeonDataRoot).Single(entry => !before.Contains(entry.Id));
         CoreBusinessJson(Path.Combine(evidence, "snapshot-protection.json"), safety);
@@ -165,15 +245,18 @@ public partial class MainWindow
         check(sources.GetBaseline(hex.Id) == null && updates.Cached(hex.Id) == null && github.Cached("BaseLib") == null,
             "恢复清除原 Workshop 基线与 Workshop、GitHub 缓存");
 
+        await settleWatch();
         await Preview(safety.Id);
-        check(view.IsModalOpen, $"保护快照通过相同恢复模态生成预览（busy={busy}, dirty={modInventoryDirty}, checked={NeonRecoveryChecked(root)}）");
+        check(CoreBusinessPreviewReady(view), $"保护快照通过相同恢复模态生成预览（{CoreBusinessPreviewState()}, checked={NeonRecoveryChecked(root)}）");
         await view.ConfirmTransactionModalAsync();
         check(Disk().SequenceEqual(current) && Catalog.Hash(outside) == outsideHash,
             "二次恢复到保护快照精确返回原盘面");
 
         await Preview(initial.Id);
-        check(view.IsModalOpen, "恢复 Token 反例取得可确认预览");
+        check(CoreBusinessPreviewReady(view), $"恢复 Token 反例取得可确认预览（{CoreBusinessPreviewState()}）");
         await File.AppendAllTextAsync(marker, " changed after preview");
+        await settleWatch();
+        RequireCoreBusinessPreviewReady(view);
         var tampered = Disk();
         int count = ModEnvironmentSnapshots.List(root, NeonDataRoot).Length;
         view.ClearToasts();
@@ -183,7 +266,8 @@ public partial class MainWindow
             "恢复 Token 拒绝预览后篡改，盘面和快照数量均未变化");
     }
 
-    async Task CheckCorePatchRetirementAsync(string root, string evidence, NeonWorkbenchView view, Action<bool, string> check)
+    async Task CheckCorePatchRetirementAsync(string root, string evidence, NeonWorkbenchView view,
+        Action<bool, string> check, Func<Task> settleWatch)
     {
         const string id = "LargeHealDisplayFix";
         string auditRoot = Path.Combine(NeonDataRoot, "补丁退役记录");
@@ -192,7 +276,7 @@ public partial class MainWindow
 
         async Task<NeonRelatedPatch> VerifyHealthAsync()
         {
-            await SettleToggleWorkAsync();
+            await settleWatch();
             await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
             await NeonWorkbenchIdleAsync();
             var patch = view.CurrentSnapshot!.AllCatalogPatches.Single(p => p.PatchId == id);
@@ -206,8 +290,9 @@ public partial class MainWindow
         var before = ModManager.Scan(root, NeonDataRoot).Mods.Single(m => m.Id == id && m.Enabled);
         var files = ModManager.FileSnapshot(before.Folder);
         await NeonPreviewRetirePatchAsync(patch);
-        check(view.IsModalOpen && retirePreview is { Enable: false } && Audits().Length == 0,
-            "真实退役预览生成可确认移动计划");
+        await settleWatch();
+        check(CoreBusinessPreviewReady(view) && retirePreview is { Enable: false } && Audits().Length == 0,
+            $"真实退役预览生成可确认移动计划（{CoreBusinessPreviewState()}）");
         CoreBusinessJson(Path.Combine(evidence, "retire-preview.json"), retirePreview!);
 
         // The move and audit are real. Force only the post-commit scan to fail.
@@ -232,14 +317,18 @@ public partial class MainWindow
             "退役后扫描异常保留落盘事实和清单失败原因");
         CoreBusinessJson(Path.Combine(evidence, "retire-receipt.json"), neonLastWriteReceipt!);
 
+        await settleWatch();
         await Task.Run(() => ModManager.Apply(ModManager.Preview(root, stored.Folder, true)));
         patch = await VerifyHealthAsync();
         await NeonPreviewRetirePatchAsync(patch);
-        check(view.IsModalOpen && retirePreview != null, "指纹反例已生成真实退役预览");
+        await settleWatch();
+        check(CoreBusinessPreviewReady(view) && retirePreview != null,
+            $"指纹反例已生成真实退役预览（{CoreBusinessPreviewState()}）");
         var proof = patch.LifecycleItem!.Evidence!;
         string associated = Path.Combine(root, "mods", proof.TargetModId, proof.RelativePath);
         await File.AppendAllTextAsync(associated, " modified after retirement preview");
-        await SettleToggleWorkAsync();
+        await settleWatch();
+        RequireCoreBusinessPreviewReady(view);
         var tampered = Disk();
         await view.ConfirmTransactionModalAsync();
         check(Disk().SequenceEqual(tampered) && Directory.Exists(before.Folder) && Audits().Length == 1 &&
@@ -289,7 +378,8 @@ public partial class MainWindow
         return package;
     }
 
-    async Task CheckCorePatchBatchAsync(string root, string evidence, NeonWorkbenchView view, Action<bool, string> check)
+    async Task CheckCorePatchBatchAsync(string root, string evidence, NeonWorkbenchView view,
+        Action<bool, string> check, Func<Task> settleWatch)
     {
         const string id = "CoreBatchFixture";
         string marker = Path.Combine(root, "mods", "post-write-watch.dll");
@@ -305,9 +395,12 @@ public partial class MainWindow
         CoreBusinessJson(Path.Combine(evidence, "patch-preview.json"), preview);
         check(preview.Changed == 2 && preview.Files.Any(file => file.Existed) && preview.Files.Any(file => !file.Existed),
             "正式 InstallerBridge 预览确认覆盖旧文件与新增文件");
+        await settleWatch();
         var scan = report ?? Catalog.Scan(root);
         NeonOpenPatchInstallModal(preview, new PatchSelection([id], [id], [], scan), NeonCaptureScanStamp(root));
-        check(view.IsModalOpen && ReferenceEquals(preview, installPreview), "正式 Neon 安装确认模态已绑定真实预览 Token");
+        await settleWatch();
+        check(CoreBusinessPreviewReady(view) && ReferenceEquals(preview, installPreview),
+            $"正式 Neon 安装确认模态已绑定真实预览 Token（{CoreBusinessPreviewState()}）");
 
         neonTestScanOverride = path =>
         {
@@ -335,7 +428,7 @@ public partial class MainWindow
         check(neonLastWriteReceipt is { State: NeonWriteState.Committed, ScanFailed: true, RefreshWarning: null },
             "安装后原生监测世代变化拒收旧扫描，已落盘与待刷新同时报告");
         CoreBusinessJson(Path.Combine(evidence, "patch-install-receipt.json"), neonLastWriteReceipt!);
-        await SettleToggleWorkAsync();
+        await settleWatch();
 
         neonTestBeforePreviewGameCheck = () =>
         {
@@ -351,10 +444,11 @@ public partial class MainWindow
 
         async Task PreviewRollback()
         {
-            await SettleToggleWorkAsync();
+            await settleWatch();
             await NeonPreviewPatchBatchRollbackAsync();
-            check(view.IsModalOpen && installPreview is { Mode: "RollbackPreview", Changed: 2 },
-                "正式 Neon 回滚预览持有真实批次 Token");
+            await settleWatch();
+            check(CoreBusinessPreviewReady(view) && installPreview is { Mode: "RollbackPreview", Changed: 2 },
+                $"正式 Neon 回滚预览持有真实批次 Token（{CoreBusinessPreviewState()}）");
         }
 
         async Task RejectTamper(string path, string expected)
@@ -362,7 +456,8 @@ public partial class MainWindow
             await PreviewRollback();
             byte[] originalBytes = File.ReadAllBytes(path);
             File.AppendAllText(path, "tampered after rollback preview");
-            await SettleToggleWorkAsync();
+            await settleWatch();
+            RequireCoreBusinessPreviewReady(view);
             var tampered = CoreBusinessTree(root, "mods", "mod_fix_backups");
             await view.ConfirmTransactionModalAsync();
             check(CoreBusinessTree(root, "mods", "mod_fix_backups").SequenceEqual(tampered) &&
