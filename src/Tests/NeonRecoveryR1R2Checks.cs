@@ -244,8 +244,8 @@ public partial class MainWindow
         if (probe == "all")
         {
             await CheckWriteEntries();
-            ChangeUiTheme(UiThemes.Classic);
-            Check(UiThemes.IsNeon, "blocked A cannot switch to Classic");
+            ChangeUiTheme(UiThemes.Workspace);
+            Check(UiThemes.IsNeon, "blocked A cannot switch to Workspace");
         }
         UseGameRoot(fixture.B);
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);

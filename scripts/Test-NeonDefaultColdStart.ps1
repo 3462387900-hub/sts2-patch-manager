@@ -68,11 +68,19 @@ function Test-Launch($bin, $case, $phase, $expected, $file) {
         $detail = $null
         if ($expected -eq 'neon') {
             $marker = (Wait-Control $win '环境与设置').Current.Name
-            if ($title -notlike '*SpirePatch*' -or (Find-Control $win '经典 Beta')) { throw "Unexpected Neon screen" }
+            if ($title -notlike '*SpirePatch*' -or (Find-Control $win '经典 Beta') -or (Find-Control $win '新版 Beta')) {
+                throw "Unexpected Neon screen: $phase/$case"
+            }
         } else {
-            $classic = Wait-Control $win '经典 Beta'
             $workspace = Wait-Control $win '新版 Beta'
-            $marker = $classic.Current.Name + ' / ' + $workspace.Current.Name
+            if ($phase -eq 'candidate') {
+                $neon = Wait-Control $win 'Neon 工作台（默认）'
+                if (Find-Control $win '经典 Beta') { throw "Classic switch on candidate Workspace screen: $case" }
+                $marker = $neon.Current.Name + ' / ' + $workspace.Current.Name
+            } else {
+                $classic = Wait-Control $win '经典 Beta'
+                $marker = $classic.Current.Name + ' / ' + $workspace.Current.Name
+            }
             $backWidth = (Wait-Control $win '← 上一步').Current.BoundingRectangle.Width
             $launchWidth = (Wait-Control $win '▶ 启动游戏').Current.BoundingRectangle.Width
             # Capture the overview before navigation. Verify the selected legacy layout
@@ -127,7 +135,7 @@ foreach ($case in 'missing','corrupt','atlas-native','classic','workspace','neon
         $value = if ($case -eq 'corrupt') { '{' } else { '{"Schema":1,"Theme":"' + $case + '"}' }
         [IO.File]::WriteAllText($file, $value)
     }
-    $expected = if ($case -in 'classic','workspace') { $case } else { 'neon' }
+    $expected = if ($case -eq 'workspace') { 'workspace' } else { 'neon' }
     $candidateRow = Test-Launch $bin $case candidate $expected $file
     $candidateRow | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dir 'candidate.json')
 
@@ -142,11 +150,11 @@ foreach ($case in 'missing','corrupt','atlas-native','classic','workspace','neon
     Write-Output "PASS $case candidate=$($candidateRow.screen) rollback=$($rollbackRow.screen)"
 }
 
-# The overview shares both switch labels. Confirm the actual first-screen geometry
-# against the two independently identified explicit layouts on this desktop.
+# On the rollback build, both layouts share the same switch labels.
+# Use its explicit preferences as references for the first-screen geometry.
 $reference = @{}
 foreach ($theme in 'classic','workspace') {
-    $row = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root "$theme/candidate.json") | ConvertFrom-Json
+    $row = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root "$theme/rollback.json") | ConvertFrom-Json
     $reference[$theme] = $row.backWidth / $row.launchWidth
 }
 if ($reference.classic -le $reference.workspace) { throw 'Legacy overview styles could not be distinguished' }

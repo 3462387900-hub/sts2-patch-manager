@@ -138,7 +138,7 @@ public partial class MainWindow
         UIElement Pager()
         {
             var buttons = new WrapPanel { Margin = new Thickness(0, 0, 0, 9) };
-            var prev = Btn("← 上一页", () => ShowDependencyGraph(filter, page - 1), UiThemes.IsClassic ? "Ghost" : "ModToolbarAction");
+            var prev = Btn("← 上一页", () => ShowDependencyGraph(filter, page - 1), "ModToolbarAction");
             prev.IsEnabled = page > 1;
             prev.Margin = new Thickness(0, 0, 7, 0);
             buttons.Children.Add(prev);
@@ -160,7 +160,7 @@ public partial class MainWindow
             };
             jump.Margin = new Thickness(0, 0, 8, 0);
             buttons.Children.Add(jump);
-            var next = Btn("下一页 →", () => ShowDependencyGraph(filter, page + 1), UiThemes.IsClassic ? "Ghost" : "ModToolbarAction");
+            var next = Btn("下一页 →", () => ShowDependencyGraph(filter, page + 1), "ModToolbarAction");
             next.IsEnabled = page < pageCount;
             buttons.Children.Add(next);
             return buttons;

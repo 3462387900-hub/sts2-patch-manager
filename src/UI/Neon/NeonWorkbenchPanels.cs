@@ -1975,15 +1975,14 @@ internal sealed partial class NeonWorkbenchView
         netStack.Children.Add(netBtns);
         AddSection("GitHub 网络与代理", netStack);
 
-        // 5. Theme switcher (keeps legacy Workspace / Classic accessible as fallback)
+        // 5. Theme switcher (keeps Workspace accessible during the transition)
         var themeStack = new StackPanel();
         themeStack.Children.Add(NeonWidgets.Text("切换界面风格立即生效，不会修改任何游戏或 MOD 文件。", 11.5, NeonPalette.InkSecondary, wrap: true));
         var themeBtns = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         foreach (var (id, label) in new[]
         {
             (UiThemes.Neon, "Neon 工作台（当前）"),
-            (UiThemes.Workspace, "新版 Beta"),
-            (UiThemes.Classic, "经典 Beta")
+            (UiThemes.Workspace, "新版 Beta")
         })
         {
             string target = id;

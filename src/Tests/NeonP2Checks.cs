@@ -26,18 +26,24 @@ public partial class MainWindow
         {
             string theme = Path.Combine(parent, "theme");
             Check(UiThemes.Load(theme) == UiThemes.Neon, "P2-05 first launch Neon");
-            foreach (string choice in new[] { UiThemes.Classic, UiThemes.Workspace, UiThemes.Neon })
+            foreach (string choice in new[] { UiThemes.Workspace, UiThemes.Neon })
             {
                 UiThemes.Save(theme, choice);
                 Check(UiThemes.Load(theme) == choice, "P2-05 persisted " + choice);
             }
             File.WriteAllText(UiThemes.SettingsPath(theme), "{");
             Check(UiThemes.Load(theme) == UiThemes.Neon, "P2-05 corrupt preference fallback");
-            foreach (var pref in new[] { new UiThemePreference(1, "atlas-native"), new(1, "unknown"), new(2, UiThemes.Classic) })
+            foreach (var pref in new[] { new UiThemePreference(1, "atlas-native"), new(1, "unknown"), new(2, UiThemes.Workspace), new(1, "classic") })
             {
                 File.WriteAllText(UiThemes.SettingsPath(theme), JsonSerializer.Serialize(pref));
                 Check(UiThemes.Load(theme) == UiThemes.Neon, $"P2-05 fallback {pref.Schema}/{pref.Theme}");
             }
+            string themeFile = UiThemes.SettingsPath(theme);
+            string classicHash = Catalog.Hash(themeFile);
+            bool classicRejected = false;
+            try { UiThemes.Save(theme, "classic"); }
+            catch (ArgumentOutOfRangeException) { classicRejected = true; }
+            Check(classicRejected && Catalog.Hash(themeFile) == classicHash, "P2-05 rejects saving classic and preserves the old preference");
             string root = await SetupNeonIsolatedFixtureAsync(parent);
             var view = neonWorkbenchView!;
             neonTestHoldRescan = true;

@@ -177,24 +177,17 @@ public partial class MainWindow
         {
             neonRecoveryStates[a] = new(checkedState);
             NeonSetRecoveryFailure(a, operation, Path.Combine(NeonDataRoot, "guard"), "隔离阻断");
-            foreach (string theme in new[] { UiThemes.Classic, UiThemes.Workspace })
-            {
-                ChangeUiTheme(theme);
-                Check(UiThemes.IsNeon && OldShellAbsent(), $"{operation} 阻断不能通过 {theme} 绕开");
-            }
+            ChangeUiTheme(UiThemes.Workspace);
+            Check(UiThemes.IsNeon && OldShellAbsent(), $"{operation} 阻断不能通过 Workspace 绕开");
         }
         neonRecoveryStates[a] = checkedState;
         ChangeUiTheme(UiThemes.Workspace);
         Check(UiThemes.Active == UiThemes.Workspace && Content == shell && shell is not null &&
             currentVisit?.Key == "总览" && controlsTimer?.IsEnabled == true && neonGameMonitor?.IsEnabled == false,
             "切至 Workspace 才建立侧栏与顶栏并启用旧控件定时器");
-        var legacyShell = shell;
-        classicThemeButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, classicThemeButton));
-        Check(UiThemes.Active == UiThemes.Classic && ReferenceEquals(Content, legacyShell),
-            "Workspace 侧栏仍能切换到 Classic 并复用旧壳");
         neonThemeButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, neonThemeButton));
         Check(UiThemes.IsNeon && Content == view && neonGameMonitor?.IsEnabled == true && controlsTimer?.IsEnabled == false,
-            "Classic 侧栏仍能切回原 Neon 视图并停掉旧控件回调");
+            "Workspace 侧栏仍能切回原 Neon 视图并停掉旧控件回调");
         int visits = legacyNavigationVisits, updates = legacyControlUpdates;
         await Task.Delay(950);
         Check(visits > 0 && updates > 0 && visits == legacyNavigationVisits && updates == legacyControlUpdates,

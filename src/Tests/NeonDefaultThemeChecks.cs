@@ -14,7 +14,7 @@ public partial class MainWindow
         File.WriteAllBytes(Path.Combine(game, "SlayTheSpire2.exe"), []);
         File.WriteAllText(Path.Combine(game, ".spirepatch-fixture"), "isolated");
         using var log = File.CreateText(report);
-        foreach (string scenario in new[] { "missing", "corrupt", "atlas-native", UiThemes.Classic, UiThemes.Workspace, UiThemes.Neon })
+        foreach (string scenario in new[] { "missing", "corrupt", "atlas-native", "classic", UiThemes.Workspace, UiThemes.Neon })
         {
             string data = Path.Combine(parent, scenario);
             GameEnvironment.SaveRoot(Path.Combine(data, "偏好.json"), game);
@@ -23,7 +23,7 @@ public partial class MainWindow
                 File.WriteAllText(file, scenario == "corrupt" ? "{" : $$"""{"Schema":1,"Theme":"{{scenario}}"}""");
             string? Hash() => File.Exists(file) ? Catalog.Hash(file) : null;
             string? before = Hash();
-            string expected = scenario is UiThemes.Classic or UiThemes.Workspace ? scenario : UiThemes.Neon;
+            string expected = scenario == UiThemes.Workspace ? UiThemes.Workspace : UiThemes.Neon;
             var window = new MainWindow(onlineStartup: true, updates: null, isolatedStartupDataRoot: data)
             {
                 NeonOffscreenCheck = true, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual,
