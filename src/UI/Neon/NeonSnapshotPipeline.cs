@@ -97,9 +97,7 @@ public partial class MainWindow
             string healthStatus = lifecycleStatus;
             bool scanning = neonScanning;
             string? scanStage = neonScanStageText;
-            bool running = root != null && string.Equals(neonGameRunningRoot, root, StringComparison.OrdinalIgnoreCase) && neonGameRunningCached;
-            if (root != null)
-                _ = PollNeonGameRunningAsync(root, force: !string.Equals(neonGameRunningRoot, root, StringComparison.OrdinalIgnoreCase));
+            bool running = root != null && NeonCachedGameRunning(root);
 
             string dataRoot = NeonDataRoot;
             // Live cache objects are Dispatcher-owned. Copy their record values only;
@@ -222,7 +220,7 @@ public partial class MainWindow
                 void Publish()
                 {
                     if (!Current()) return;
-                    bool latestRunning = root != null && string.Equals(neonGameRunningRoot, root, StringComparison.OrdinalIgnoreCase) && neonGameRunningCached;
+                    bool latestRunning = root != null && NeonCachedGameRunning(root);
                     if (latestRunning != running) return;
                     neonDependencyCache = built.cache;
                     neonRecoveryCacheRoot = root;
@@ -234,6 +232,7 @@ public partial class MainWindow
                     neonCachedOrphanAutoStop ??= built.orphan;
                     var applyWatch = Stopwatch.StartNew();
                     neonWorkbenchView!.ApplySnapshot(built.snapshot, preserve);
+                    neonWorkbenchView.ApplyRunningControls();
                     NeonLastSnapshotApplyMs = applyWatch.Elapsed.TotalMilliseconds;
                     neonWorkbenchView.SetRecoveryWarning(NeonRecoveryWarning(root));
                     published = true;

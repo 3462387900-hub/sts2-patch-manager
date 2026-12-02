@@ -39,6 +39,8 @@ public partial class MainWindow
     {
         neonWindowClosing = true;
         pendingNeonRequest = null;
+        StopNeonGameMonitor();
+        StopLegacyControls();
         CloseModWatch();
 
         var elapsed = Stopwatch.StartNew();

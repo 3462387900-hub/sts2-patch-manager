@@ -7,7 +7,7 @@ public partial class MainWindow
 {
  // The watcher is infrastructure; this partial only translates service events into existing UI state.
  readonly ModFileWatcherService modFileWatcher = new();
- bool modWatcherEventsSubscribed;
+ bool modWatcherEventsSubscribed,modWatcherClosed;
  string? watchedGameRoot;
  bool modInventoryDirty,modWatchOverflow,modWatchTreeChanged;
  int modChangeVersion,modInventoryCleanVersion;
@@ -73,7 +73,7 @@ public partial class MainWindow
     report=null;states=[];ClearCoop();ClearSelection();installPreview=null;modTogglePreview=null;
     modStatus=e.Overflow?"文件监测可能遗漏变化，请手动刷新。":"检测到 MOD 文件变化，正在等待文件写入结束。";
    }
-   if(UiThemes.IsNeon&&neonWorkbenchView!=null)NotifyNeonHealthInvalidated();
+   if(UiThemes.IsNeon)NotifyNeonHealthInvalidated();
    else if((page=="模组管理"||page=="本地补丁")&&currentVisit?.Key==page&&!busy&&!transactionWriting)ShowMods();
   }),DispatcherPriority.Background);
  }
@@ -141,7 +141,8 @@ public partial class MainWindow
   }
   // Even when the user is viewing another tab, a known previous inventory
   // must be reconciled so manually removed target MODs can retire their fixes.
-  if(modInventoryDirty&&(UiThemes.IsNeon||modInventory!=null||(page=="模组管理"||page=="本地补丁")&&currentVisit?.Key==page))
+  if(UiThemes.IsNeon)return modInventoryDirty;
+  if(modInventoryDirty&&(modInventory!=null||(page=="模组管理"||page=="本地补丁")&&currentVisit?.Key==page))
    return true;
   if(modInventoryDirty) toast.Text="检测到 MOD 文件变化。进入模组管理刷新列表，并重新检查补丁健康状态。";
   return false;
@@ -149,8 +150,13 @@ public partial class MainWindow
 
  void CloseModWatch()
  {
+  if(modWatcherClosed)return;
+  modWatcherClosed=true;
   modInventoryRefresh?.Cancel();
   StopModWatch();
+  modFileWatcher.ChangeDetected-=OnModWatchChangeDetected;
+  modFileWatcher.QuietPeriodElapsed-=OnModWatchQuiet;
+  modFileWatcher.MonitoringFailed-=OnModWatchMonitoringFailed;
   modFileWatcher.Dispose();
  }
 }

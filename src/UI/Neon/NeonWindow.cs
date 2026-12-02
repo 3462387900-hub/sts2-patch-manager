@@ -11,10 +11,6 @@ public partial class MainWindow
     NeonWorkbenchView? neonWorkbenchView;
     LifecycleRegistry? neonOverrideLifecycleEvidence;
     string? neonFixtureRoot;
-    string? neonGameRunningRoot;
-    bool neonGameRunningCached;
-    bool neonGameRunningPollInFlight;
-    long neonLastRunningPollMs;
     internal int neonTestRestoreStageDelayMs;
     internal int neonTestScanDelayMs;
     bool neonScanning;
@@ -325,6 +321,8 @@ public partial class MainWindow
         TextOptions.SetTextRenderingMode(this, TextRenderingMode.Auto);
         Title = "尖塔修补站 · SpirePatch · " + ManagerUpdates.CurrentReleaseVersion;
         Content = neonWorkbenchView;
+        neonWorkbenchView.EnableWorkbenchTimers();
+        StartNeonGameMonitor();
         RefreshNeonWorkbench(preserveViewport: true);
 
         if (selectedInstallRoot != null && (modInventory == null || modInventoryDirty || !NeonRecoveryChecked(selectedInstallRoot)) && !busy && !transactionWriting)
@@ -353,7 +351,7 @@ public partial class MainWindow
         };
         view.RequestRescanAll += () => _ = RefreshNeonFullScanAndHealthAsync(includeLifecycle: false, userInitiated: true);
         view.RequestRescanAndVerifyHealth += () => _ = RefreshNeonFullScanAndHealthAsync(includeLifecycle: true, userInitiated: true);
-        view.RequestLaunchGame += LaunchGame;
+        view.RequestLaunchGame += LaunchNeonGame;
         view.RequestPreviewToggleMod += mod => _ = NeonPreviewToggleModAsync(mod);
         view.RequestDirectToggleMod += (mod, contextModId) => _ = NeonDirectToggleModAsync(mod, contextModId);
         view.RequestPreviewUpdateMod += mod => _ = NeonPreviewUpdateModAsync(mod);
@@ -518,7 +516,7 @@ public partial class MainWindow
                   (skippedCount > 0 ? $"；另外 {skippedCount} 项因仍被依赖或其他规则跳过" : "") + "。";
 
         var batchPreview = preview;
-        neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
+        neonWorkbenchView.OpenGameWriteModal(new NeonTransactionConfig(
             Title: $"批量{verb} · 共选 {selected.Length} 项",
             Subtitle: $"可处理 {readyCount} · 依赖顺序复核 {deferredCount} · 跳过 {skippedCount}",
             GameRunning: false,
@@ -1120,52 +1118,24 @@ public partial class MainWindow
         RefreshNeonWorkbench(preserveViewport: true);
     }
 
-    async Task<bool> CheckGameRunningOffUiAsync(string root, Func<Task>? beforeRead = null)
+    void LaunchNeonGame()
     {
-        if (beforeRead != null) await beforeRead();
-        bool running = await Task.Run(() => GameEnvironment.Running(root));
-        neonGameRunningRoot = root;
-        neonGameRunningCached = running;
-        neonLastRunningPollMs = Environment.TickCount64;
-        return running;
-    }
-
-    void UpdateNeonGlobalControls()
-    {
-        if (!UiThemes.IsNeon || neonWorkbenchView == null || selectedInstallRoot == null) return;
-        _ = PollNeonGameRunningAsync(selectedInstallRoot, force: false);
-    }
-
-    async Task PollNeonGameRunningAsync(string root, bool force)
-    {
-        if (neonGameRunningPollInFlight) return;
-        long now = Environment.TickCount64;
-        if (!force &&
-            string.Equals(neonGameRunningRoot, root, StringComparison.OrdinalIgnoreCase) &&
-            now - neonLastRunningPollMs < 1200)
+        if (busy || transactionWriting) return;
+        if (selectedInstallRoot is not { } root)
+        {
+            neonWorkbenchView?.ShowToast("请先选择或自动定位游戏目录。", NeonTone.Amber);
+            _ = DiscoverNeonGameRootsAsync();
             return;
-
-        neonGameRunningPollInFlight = true;
+        }
         try
         {
-            bool running = await Task.Run(() => GameEnvironment.Running(root));
-            neonGameRunningRoot = root;
-            neonGameRunningCached = running;
-            neonLastRunningPollMs = Environment.TickCount64;
-            if (UiThemes.IsNeon && neonWorkbenchView != null &&
-                string.Equals(selectedInstallRoot, root, StringComparison.OrdinalIgnoreCase))
-            {
-                if (neonWorkbenchView.CurrentSnapshot?.GameRunning != running)
-                {
-                    neonWorkbenchView.UpdateRunningStateOnly(running);
-                    RefreshNeonWorkbench(preserveViewport: true);
-                }
-            }
+            bool started = GameEnvironment.Launch(root);
+            neonWorkbenchView?.ShowToast(started ? "已启动《杀戮尖塔 2》。" : "此目录的游戏已经在运行。",
+                started ? NeonTone.Sage : NeonTone.Amber);
         }
-        catch { }
-        finally
+        catch (Exception error)
         {
-            neonGameRunningPollInFlight = false;
+            neonWorkbenchView?.ShowToast("无法启动游戏：" + error.Message, NeonTone.Cinnabar);
         }
     }
 
@@ -1575,7 +1545,7 @@ public partial class MainWindow
             ? current.Original ?? Path.Combine("mods", current.Id)
             : $"{ModManager.StorageName}\\<新保留槽>\\内容";
 
-        neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
+        neonWorkbenchView.OpenGameWriteModal(new NeonTransactionConfig(
             Title: enable ? $"预览恢复启用 · {current.Name}" : $"预览停用并保留 · {current.Name}",
             Subtitle: $"{current.Id} · v{NeonVersionDiff.StripPrefix(current.Version)}",
             GameRunning: false,
@@ -1675,7 +1645,7 @@ public partial class MainWindow
             return;
         }
 
-        if (string.Equals(neonGameRunningRoot, root, StringComparison.OrdinalIgnoreCase) && neonGameRunningCached)
+        if (NeonCachedGameRunning(root))
         {
             const string runningMsg = "退出游戏后可启停（检测到 SlayTheSpire2.exe 正在运行）。";
             neonWorkbenchView.FailInFlightToggle(
@@ -1980,7 +1950,7 @@ public partial class MainWindow
         string relSrc = Path.GetRelativePath(root, plan.Folder);
         var ev = patch.LifecycleItem.Evidence;
 
-        neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
+        neonWorkbenchView.OpenGameWriteModal(new NeonTransactionConfig(
             Title: $"安全退役 · {patch.Name}",
             Subtitle: $"上游 {ev?.TargetModId ?? "原模组"} {ev?.Version ?? ""} 已确认内置此修复",
             GameRunning: false,
@@ -2432,10 +2402,14 @@ public partial class MainWindow
     {
         if (neonWorkbenchView == null || busy || transactionWriting || modInventoryDirty || selectedInstallRoot == null) return;
         string root = selectedInstallRoot;
+        var stamp = NeonCaptureScanStamp(root);
+        if (!NeonCanWrite(root)) return;
         bool running = await CheckGameRunningOffUiAsync(root);
+        if (!NeonPreviewRootCurrent(root, stamp.RootEpoch) || !NeonCanWrite(root)) return;
         try
         {
             var backups = await Task.Run(() => GitHubModInstaller.Backups(root, mod));
+            if (!NeonPreviewRootCurrent(root, stamp.RootEpoch) || !NeonCanWrite(root)) return;
             if (backups.Length == 0)
             {
                 neonWorkbenchView.ShowToast($"没有找到「{mod.Name}」的可用历史备份。", NeonTone.Amber);
@@ -2444,7 +2418,7 @@ public partial class MainWindow
             string latest = backups[0];
             string relMod = Path.GetRelativePath(root, mod.Folder);
 
-            neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
+            neonWorkbenchView.OpenGameWriteModal(new NeonTransactionConfig(
                 Title: $"恢复 MOD 上一次备份 · {mod.Name}",
                 Subtitle: $"{mod.Id} · 共发现 {backups.Length} 份本地备份",
                 GameRunning: running,
@@ -2463,7 +2437,8 @@ public partial class MainWindow
                 ConfirmLabel: running ? "" : "确认恢复上一备份",
                 CancelLabel: "取消",
                 FootNote: "确认前不会改动任何 MOD 文件。",
-                OnConfirmAsync: () => NeonConfirmRestoreModBackupAsync(root, mod, latest),
+                OnConfirmAsync: () => NeonPreviewRootCurrent(root, stamp.RootEpoch)
+                    ? NeonConfirmRestoreModBackupAsync(root, mod, latest) : Task.CompletedTask,
                 PlainSummary: $"将把「{mod.Name}」还原为最近一次更新前保留的备份；当前版本也会自动另存备份，可随时再切回。"));
         }
         catch (Exception ex)

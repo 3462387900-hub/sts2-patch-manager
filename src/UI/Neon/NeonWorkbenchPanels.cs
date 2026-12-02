@@ -1024,9 +1024,19 @@ internal sealed partial class NeonWorkbenchView
                 }
                 var restoreBtn = NeonWidgets.CreateStyledButton(this, "恢复上次备份", "NeonSecondaryButton",
                     () => RequestRestoreModBackup?.Invoke(row.Mod), "xs");
+                restoreBtn.IsEnabled = !s.GameRunning && !s.ModInventoryDirty;
                 restoreBtn.Margin = new Thickness(0, 8, 0, 0);
                 restoreBtn.HorizontalAlignment = HorizontalAlignment.Left;
                 bkStack.Children.Add(restoreBtn);
+                if (backups.Length > 1)
+                {
+                    var cleanup = NeonWidgets.CreateStyledButton(this, "清理旧备份…", "NeonGhostButton",
+                        () => RequestCleanupModBackups?.Invoke(row.Mod), "xs");
+                    cleanup.IsEnabled = !s.GameRunning && !s.ModInventoryDirty;
+                    cleanup.Margin = new Thickness(0, 5, 0, 0);
+                    cleanup.HorizontalAlignment = HorizontalAlignment.Left;
+                    bkStack.Children.Add(cleanup);
+                }
                 bkBlock.Child = bkStack;
                 stack.Children.Add(bkBlock);
             }
@@ -1284,8 +1294,15 @@ internal sealed partial class NeonWorkbenchView
         return (backdrop, sheet);
     }
 
-    public void OpenTransactionModal(NeonTransactionConfig config)
+    Button? gameWriteModalConfirm;
+
+    internal void OpenGameWriteModal(NeonTransactionConfig config) => OpenTransactionModal(config, gameWrite: true);
+
+    public void OpenTransactionModal(NeonTransactionConfig config) => OpenTransactionModal(config, gameWrite: false);
+
+    void OpenTransactionModal(NeonTransactionConfig config, bool gameWrite)
     {
+        gameWriteModalConfirm = null;
         var previousCancel = activeModalCancelAction;
         activeModalCancelAction = null;
         if (previousCancel != null)
@@ -1508,6 +1525,11 @@ internal sealed partial class NeonWorkbenchView
             confirmBtn.IsEnabled = !blocked && !config.GameRunning;
             AutomationProperties.SetName(confirmBtn, config.ConfirmLabel);
             modalFootButtons.Children.Add(confirmBtn);
+            if (gameWrite && !blocked && !config.GameRunning)
+            {
+                gameWriteModalConfirm = confirmBtn;
+                confirmBtn.IsEnabled = currentSnapshot?.GameRunning != true;
+            }
         }
 
         bool retargetFromClose = modalClosing;
@@ -1566,7 +1588,8 @@ internal sealed partial class NeonWorkbenchView
 
     internal async Task ConfirmTransactionModalAsync()
     {
-        if (modalExecuting || activeModalConfirmAsync == null) return;
+        if (modalExecuting || activeModalConfirmAsync == null ||
+            (gameWriteModalConfirm != null && currentSnapshot?.GameRunning == true)) return;
         var handler = activeModalConfirmAsync;
         activeModalCancelAction = null;
         modalExecuting = true;
@@ -1577,6 +1600,7 @@ internal sealed partial class NeonWorkbenchView
 
     public void CloseTransactionModal()
     {
+        gameWriteModalConfirm = null;
         activeModalConfirmAsync = null;
         var cancelAction = activeModalCancelAction;
         activeModalCancelAction = null;
@@ -1909,6 +1933,8 @@ internal sealed partial class NeonWorkbenchView
         mgrActBtns.Children.Add(checkMgrBtn);
         mgrActBtns.Children.Add(releasePageBtn);
         mgrActBtns.Children.Add(cleanupBtn);
+        mgrActBtns.Children.Add(NeonWidgets.CreateStyledButton(this, "管理器更新记录", "NeonGhostButton",
+            () => RequestManagerHistory?.Invoke(), "sm"));
         mgrStack.Children.Add(mgrActBtns);
 
         if (!string.IsNullOrWhiteSpace(mgr?.CleanupStatus))

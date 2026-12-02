@@ -46,6 +46,10 @@ internal sealed partial class NeonWorkbenchView
         refreshBtn.IsEnabled = !s.OnlineRefreshing;
         refreshBtn.Margin = new Thickness(0, 0, 8, 0);
         headActions.Children.Add(refreshBtn);
+        var options = NeonWidgets.CreateStyledButton(this, "修复整合包…", "NeonSecondaryButton",
+            () => RequestPatchPackageOptions?.Invoke());
+        options.Margin = new Thickness(0, 0, 8, 0);
+        headActions.Children.Add(options);
 
         if (looseFixes.Length > 0)
         {
@@ -54,6 +58,7 @@ internal sealed partial class NeonWorkbenchView
                 $"整理散落独立补丁 ({looseFixes.Length})",
                 "NeonSecondaryButton",
                 () => RequestPreviewOrganizePatches?.Invoke());
+            orgBtn.IsEnabled = !s.GameRunning;
             orgBtn.Margin = new Thickness(0, 0, 8, 0);
             AutomationProperties.SetName(orgBtn, $"整理散落独立补丁 ({looseFixes.Length})");
             headActions.Children.Add(orgBtn);
@@ -68,11 +73,12 @@ internal sealed partial class NeonWorkbenchView
                 if (selectedPatchIds.Count > 0)
                     RequestPreviewPatchInstall?.Invoke(selectedPatchIds.ToArray());
             });
-        previewBtn.IsEnabled = selectedPatchIds.Count > 0 && s.GameRoot != null && !s.ModInventoryDirty;
+        previewBtn.IsEnabled = selectedPatchIds.Count > 0 && s.GameRoot != null && !s.ModInventoryDirty && !s.GameRunning;
         if (!previewBtn.IsEnabled)
         {
             previewBtn.ToolTip = s.GameRoot == null
                 ? "请先选择游戏目录"
+                : s.GameRunning ? "请先退出游戏"
                 : s.ModInventoryDirty
                     ? "检测到目录变化，请先重新扫描"
                     : "先在下方勾选「待修复」或「需联动」补丁后再预览安装方案";

@@ -6,15 +6,6 @@ namespace SpirePatch;
 // MOD update workspace renders the structured, read-only Application source diagnostics.
 public partial class MainWindow
 {
- bool modUpdateCheckRunning;
- CancellationTokenSource? modUpdateCheckCancellation;
-
- void CancelModUpdateCheck()
- {
-  modUpdateCheckCancellation?.Cancel();
-  modSourceCheckWorkflow?.CancelAll();
- }
-
  void ShowModUpdatesCenter()
  {
   var root=V(Header("MOD UPDATES","更新中心",

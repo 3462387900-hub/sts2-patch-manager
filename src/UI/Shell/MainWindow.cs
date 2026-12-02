@@ -13,112 +13,39 @@ namespace SpirePatch;
 public partial class MainWindow : Window
 {
  readonly Brush ink=B("#F0F5FC"),muted=B("#CBD8E9"),gold=B("#83B9F8"),green=B("#70D8AD");
- readonly Grid shell=new(); readonly StackPanel navigation=new(); readonly ContentControl content=new();
- readonly TextBlock modeLabel=new(),folderLabel=new(),toast=new();
- readonly Dictionary<string,Button> navButtons=[];
- List<PatchState> states=Catalog.Demo(); ScanReport? report; bool demo=true,installed;
- IReadOnlyList<OnlinePatch> scannedCatalog=Catalog.Bundled;
+ Grid shell=null!; StackPanel navigation=null!; ContentControl content=null!;
+ TextBlock modeLabel=null!,folderLabel=null!,toast=null!;
+ Dictionary<string,Button> navButtons=null!;
+ DispatcherTimer? controlsTimer;
  string page="总览",filter="全部",query=""; string? lastDiagnosis;
  public MainWindow(bool onlineStartup=true,ManagerUpdates? updates=null)
   : this(onlineStartup,updates,null) { }
 
- internal MainWindow(bool onlineStartup,ManagerUpdates? updates,string? isolatedStartupDataRoot)
+ internal MainWindow(bool onlineStartup,ManagerUpdates? updates,string? isolatedStartupDataRoot, string? initialTheme = null)
  {
   neonFixtureDataRoot=isolatedStartupDataRoot;
   if(isolatedStartupDataRoot!=null)neonOverrideLifecycleEvidence=LifecycleEvidenceSource.Empty;
-  rememberEnvironment=onlineStartup;if(updates!=null)managerUpdates=updates;
+  rememberEnvironment=onlineStartup;if(updates!=null){managerUpdates.Dispose();managerUpdates=updates;}
    managerUpdateChannel=onlineStartup?ManagerUpdates.LoadChannel(NeonDataRoot):ManagerUpdateChannel.Stable;
-   uiTheme=onlineStartup?UiThemes.Load(NeonDataRoot):UiThemes.Workspace;
+   uiTheme=initialTheme??(onlineStartup?UiThemes.Load(NeonDataRoot):UiThemes.Workspace);
    UiThemes.Active=uiTheme;
   Title="尖塔修补站 · "+ManagerUpdates.CurrentVersion;Width=1280;Height=850;MinWidth=1020;MinHeight=720;
   try{Icon=BitmapFrame.Create(new Uri("pack://application:,,,/assets/SpirePatch.ico",UriKind.Absolute));}catch{}
-  Closing+=(_,e)=>
-  {
-   if(transactionWriting)
-   {
-    if (NeonOffscreenCheck)
-    {
-     RecordNeonCaptureExit("closing with transactionWriting=True; retained transaction state");
-     e.Cancel = !neonWindowClosing;
-     return;
-    }
-    e.Cancel=true;
-    MessageBox.Show(this,"文件操作尚未结束，请等待校验或恢复完成后关闭。","正在处理文件");
-   }
-   else if(neonPreviewPreparationCancellation is not null)
-   {
-    neonPreviewPreparationCancellation.Cancel();
-    if (NeonOffscreenCheck)
-    {
-     RecordNeonCaptureExit("closing with preview preparation cancellation pending");
-     e.Cancel = !neonWindowClosing;
-     return;
-    }
-    e.Cancel=true;
-    neonWorkbenchView?.ShowToast("正在取消预览并清理暂存，请完成后再次关闭窗口。",NeonTone.Amber);
-   }
-   else if(localZipOperationCancellation is not null)
-   {
-    localZipOperationCancellation.Cancel();
-    if (NeonOffscreenCheck)
-    {
-     RecordNeonCaptureExit("closing with local ZIP cancellation pending");
-     e.Cancel = !neonWindowClosing;
-     return;
-    }
-    e.Cancel=true;
-    MessageBox.Show(this,"正在取消本地 ZIP 操作并清理隔离暂存。清理完成后请再次关闭窗口。",
-     "正在清理本地 ZIP 暂存",MessageBoxButton.OK,MessageBoxImage.Information);
-   }
-   else
-   {
-    try
-    {
-     DiscardLocalZipPreview();
-     neonFixtureLocalZipSession?.DiscardPreview();
-    }
-    catch(Exception cleanupError)
-    {
-     if (NeonOffscreenCheck)
-      RecordNeonCaptureExit("preview cleanup: " + cleanupError);
-     else
-     {
-      e.Cancel=true;
-      MessageBox.Show(this,"本地 ZIP 隔离暂存尚未清理，窗口保持打开以便处理：\n"+cleanupError.Message,
-       "暂存清理未完成",MessageBoxButton.OK,MessageBoxImage.Warning);
-      return;
-     }
-    }
-    neonWindowClosing=true;
-    NeonCancelOwnedPreview();
-    preparationCancellation?.Cancel();
-    managerUpdateCancellation?.Cancel();
-    CancelModUpdateCheck();
-   }
-  };
+  Closing+=GuardWindowClosing;
+  Closed+=(_,_)=>ReleaseWindowResources();
   Background=UiThemes.IsNeon?NeonPalette.BgGround:Brushes.Transparent;Foreground=ink;FontFamily=new("Microsoft YaHei UI, Segoe UI");FontSize=14;
-  shell.Background=SpireGlassTheme.Background(false);UseLayoutRounding=true;TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
+  UseLayoutRounding=true;
   WindowStartupLocation=WindowStartupLocation.CenterScreen;
-  SourceInitialized+=(_,_)=>{if(!UiThemes.IsNeon){nativeAcrylicActive=SpireGlassBackdrop.Enable(this);SetBareGlassTest(false,false);}};
-  shell.ColumnDefinitions.Add(new(){Width=new(205)});shell.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});
-  Content=shell;glassAmbientSurface=SpireGlassTheme.AddAmbientGlow(shell);BuildSidebar();
-  var main=new Grid{Margin=new(25,18,25,15)};Grid.SetColumn(main,1);shell.Children.Add(main);
-  main.RowDefinitions.Add(new(){Height=GridLength.Auto});main.RowDefinitions.Add(new(){Height=new(1,GridUnitType.Star)});main.RowDefinitions.Add(new(){Height=GridLength.Auto});
-  var top=new DockPanel{LastChildFill=false,Margin=new(0,0,0,15)};
-  backButton=Btn("← 上一步",GoBack,UiThemes.IsClassic?"Ghost":"ModToolbarAction");backButton.Margin=new(0,0,10,0);DockPanel.SetDock(backButton,Dock.Left);top.Children.Add(backButton);
-  var mode=Badge("v"+ManagerUpdates.CurrentVersion,muted);DockPanel.SetDock(mode,Dock.Left);top.Children.Add(mode);
-  modeLabel.Foreground=muted;modeLabel.FontSize=12;modeLabel.VerticalAlignment=VerticalAlignment.Center;modeLabel.Margin=new(12,0,0,0);top.Children.Add(modeLabel);
-  launchButton=Btn("▶ 启动游戏",LaunchGame,"Primary");DockPanel.SetDock(launchButton,Dock.Right);top.Children.Add(launchButton);main.Children.Add(top);
-  pageScroll=new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};Grid.SetRow(pageScroll,1);main.Children.Add(pageScroll);
-  toast.Foreground=muted;toast.FontSize=12;toast.Margin=new(0,14,0,0);Grid.SetRow(toast,2);main.Children.Add(toast);
-  var controlsTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(400)};controlsTimer.Tick+=(_,_)=>UpdateGlobalControls();controlsTimer.Start();Closed+=(_,_)=>{controlsTimer.Stop();CloseModWatch();githubModUpdates?.Dispose();githubDiscovery?.Dispose();};
+  SourceInitialized+=(_,_)=>{if(!UiThemes.IsNeon)EnableLegacyBackdrop();};
+  if(UiThemes.IsNeon)ShowNeonWorkbench();
+  else{ShowLegacyShell();ShowOverview();}
   if(onlineStartup)
   {
-   if(UiThemes.IsNeon)ShowNeonWorkbench();else ShowOverview();
    Loaded+=async(_,_)=>
    {
     if(isolatedStartupDataRoot==null)_=CheckManagerUpdatesAsync(false);
     await LocateGameAsync(true);
+    if(neonWindowClosing)return;
     if(UiThemes.IsNeon)
     {
      if(selectedInstallRoot!=null&&(modInventory==null||report==null||modInventoryDirty))
@@ -133,12 +60,52 @@ public partial class MainWindow : Window
     }
    };
   }
-  else
-  {
-   ShowOverview();
-   if(UiThemes.IsNeon)ShowNeonWorkbench();
-  }
  }
+
+ void ShowLegacyShell()
+ {
+  if(shell==null)BuildLegacyShell();
+  Background=Brushes.Transparent;
+  TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
+  TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
+  Title="尖塔修补站 · "+ManagerUpdates.CurrentVersion;
+  Content=shell;
+  controlsTimer!.Start();
+ }
+
+ void BuildLegacyShell()
+ {
+  shell=new Grid{Background=SpireGlassTheme.Background(false)};
+  navigation=new StackPanel();
+  content=new ContentControl();
+  modeLabel=new TextBlock();
+  folderLabel=new TextBlock();
+  toast=new TextBlock();
+  navButtons=[];
+  backHistory=[];
+  shell.ColumnDefinitions.Add(new(){Width=new(205)});shell.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});
+  glassAmbientSurface=SpireGlassTheme.AddAmbientGlow(shell);BuildSidebar();
+  var main=new Grid{Margin=new(25,18,25,15)};Grid.SetColumn(main,1);shell.Children.Add(main);
+  main.RowDefinitions.Add(new(){Height=GridLength.Auto});main.RowDefinitions.Add(new(){Height=new(1,GridUnitType.Star)});main.RowDefinitions.Add(new(){Height=GridLength.Auto});
+  var top=new DockPanel{LastChildFill=false,Margin=new(0,0,0,15)};
+  backButton=Btn("← 上一步",GoBack,UiThemes.IsClassic?"Ghost":"ModToolbarAction");backButton.Margin=new(0,0,10,0);DockPanel.SetDock(backButton,Dock.Left);top.Children.Add(backButton);
+  var mode=Badge("v"+ManagerUpdates.CurrentVersion,muted);DockPanel.SetDock(mode,Dock.Left);top.Children.Add(mode);
+  modeLabel.Foreground=muted;modeLabel.FontSize=12;modeLabel.VerticalAlignment=VerticalAlignment.Center;modeLabel.Margin=new(12,0,0,0);top.Children.Add(modeLabel);
+  launchButton=Btn("▶ 启动游戏",LaunchGame,"Primary");DockPanel.SetDock(launchButton,Dock.Right);top.Children.Add(launchButton);main.Children.Add(top);
+  pageScroll=new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};Grid.SetRow(pageScroll,1);main.Children.Add(pageScroll);
+  toast.Foreground=muted;toast.FontSize=12;toast.Margin=new(0,14,0,0);Grid.SetRow(toast,2);main.Children.Add(toast);
+  controlsTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(400)};
+  controlsTimer.Tick+=(_,_)=>UpdateGlobalControls();
+ }
+
+ void EnableLegacyBackdrop()
+ {
+  nativeAcrylicActive=SpireGlassBackdrop.Enable(this);
+  SetBareGlassTest(false,false);
+ }
+
+ void StopLegacyControls()=>controlsTimer?.Stop();
+
  static SolidColorBrush B(string hex)=>(SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
  TextBlock T(string text,double size=14,Brush? color=null,bool bold=false)=>new(){Text=text,FontSize=size,Foreground=color??ink,FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,TextWrapping=TextWrapping.Wrap,LineHeight=size*1.55};
  StackPanel V(params UIElement[] children){var p=new StackPanel();foreach(var c in children)p.Children.Add(c);return p;}

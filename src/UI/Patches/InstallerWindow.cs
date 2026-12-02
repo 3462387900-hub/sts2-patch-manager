@@ -8,17 +8,7 @@ using Microsoft.Win32;
 namespace SpirePatch;
 public partial class MainWindow
 {
- readonly BundleInstaller installer=new(Path.Combine(AppContext.BaseDirectory,"数据"));
- PreparedPackage? preparedPackage;InstallResult? installPreview,lastInstallResult;
- string? selectedInstallRoot,localPackage;
  string installStatus="先选择自己的游戏目录，再检查将要修改的文件。";
- bool writingFiles;
- bool transactionWriting
- {
-  get => writingFiles;
-  set { writingFiles=value; if(!value) NeonSchedulePendingRescan(); }
- }
- CancellationTokenSource? preparationCancellation;
  void ShowInstaller()
  {
   var root=V(Header("INSTALL & ROLLBACK","安装与回滚","检查适配 → 查看改动 → 自动备份 → 安装并校验。"));Space(root,20);
@@ -87,21 +77,6 @@ public partial class MainWindow
   if(busy)return;var open=new OpenFileDialog{Title="选择本版支持的修复载荷 ZIP",Filter="ZIP 修复包|*.zip"};if(open.ShowDialog(this)!=true)return;
   localPackage=open.FileName;preparedPackage=null;installPreview=null;lastInstallResult=null;installStatus="已选择本地 ZIP；准备时会重新校验完整文件。";ShowInstaller();
  }
- async Task<PreparedPackage> GetPreparedPackageAsync(CancellationToken ct,Action<string>? showStatus=null)
- {
-  if(preparedPackage!=null){await Task.Run(()=>BundleInstaller.VerifyStage(preparedPackage),ct);return preparedPackage;}
-  string archive;
-  if(localPackage!=null)archive=localPackage;
-  else{
-   Directory.CreateDirectory(installer.DataRoot);archive=BundleInstaller.Child(installer.DataRoot,"下载/"+BundleInstaller.SupportedBundle.FileName);Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
-   if(!File.Exists(archive)||new FileInfo(archive).Length!=BundleInstaller.SupportedSize||Catalog.Hash(archive)!=BundleInstaller.SupportedHash){
-    installStatus="正在下载本版已验证的修复包…";if(showStatus!=null)showStatus(installStatus);else ShowInstaller();
-    await onlineSource.DownloadAsync(BundleInstaller.SupportedBundle,archive,new Progress<long>(n=>toast.Text=$"已下载 {n/1024} / {BundleInstaller.SupportedSize/1024} KB"),ct);
-   }
-  }
-  installStatus="正在校验修复包和准备安装器…";if(showStatus!=null)showStatus(installStatus);else ShowInstaller();
-  return preparedPackage=await installer.PrepareAsync(archive,ct);
- }
  async void BeginPreparation(bool rollback)
  {
   if(busy)return;
@@ -112,7 +87,8 @@ public partial class MainWindow
   if(!rollback&&localPackage==null&&sourceCurrent&&onlineCatalog!=null&&!BundleInstaller.Supports(onlineCatalog.Bundle)){installStatus="在线包已经更新，本版尚未支持此安装包。请在「检查更新」升级管理器后重试。";ShowInstaller();return;}
   busy=true;installPreview=null;lastInstallResult=null;preparationCancellation=new(TimeSpan.FromMinutes(5));installStatus=rollback?"正在核对最近一次备份与当前文件…":"正在检查适用版本与原文件…";ShowInstaller();
   try{
-   var package=await GetPreparedPackageAsync(preparationCancellation.Token);
+   var package=await GetPreparedPackageAsync(preparationCancellation.Token,status=>{installStatus=status;if(!UiThemes.IsNeon)ShowInstaller();},
+    progress=>{if(!UiThemes.IsNeon)toast.Text=progress;});
    var result=await installer.RunAsync(package,selectedInstallRoot,rollback?"RollbackPreview":"Preview",selectedIds:!rollback&&selectionMode?activeSelection!.Requested:null);
    preparationCancellation.Token.ThrowIfCancellationRequested();if(!rollback&&selectionMode&&activeSelection!=null&&result.SelectedIds!=null)activeSelection=activeSelection with{Included=result.SelectedIds,Automatic=result.SelectedIds.Except(activeSelection.Requested).ToArray()};installPreview=result;installStatus=result.Changed==0?"检查完成，没有需要处理的文件。":new PlanPresentation(result).DocumentsOnly?"检查完成：仅有说明文件需要处理。":"检查通过。请查看具体改动后确认。";
   }catch(OperationCanceledException){installStatus="准备已取消或超时，没有修改游戏文件。";}

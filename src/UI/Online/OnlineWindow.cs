@@ -9,11 +9,6 @@ using Microsoft.Win32;
 namespace SpirePatch;
 public partial class MainWindow
 {
- readonly OnlineSource onlineSource=new();
- OnlineCatalog? onlineCatalog;bool onlineBusy,sourceCurrent;
- string onlineStatus="正在连接公开补丁仓库…";
- CancellationTokenSource? onlineCancellation;
- void OpenUrl(string url){try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}catch(Exception e){MessageBox.Show(this,e.Message,"无法打开链接");}}
  void ShowOnline()
  {
   var root=V(Header("PUBLIC PATCH SOURCE","在线补丁","从补丁自身携带的说明中，查看用途、适用范围和验证结果。"));Space(root,18);
@@ -64,7 +59,7 @@ public partial class MainWindow
   try{onlineCatalog=await onlineSource.LoadAsync(onlineCancellation.Token);sourceCurrent=true;onlineStatus=$"已连接 · {onlineCatalog.Patches.Count} 项补丁 · 无需登录";}
   catch(OperationCanceledException){onlineStatus="连接已取消或超时。可以重试或打开仓库网页。";}
   catch(Exception e){onlineStatus="连接未完成："+e.Message+"。若存在旧列表，仅供查看，请刷新后下载。";}
-  finally{onlineBusy=false;onlineCancellation.Dispose();onlineCancellation=null;if(currentVisit?.Key=="在线补丁")ShowOnline();}
+  finally{onlineBusy=false;onlineCancellation.Dispose();onlineCancellation=null;if(!neonWindowClosing){if(UiThemes.IsNeon)RefreshNeonWorkbench(preserveViewport:true);else if(currentVisit?.Key=="在线补丁")ShowOnline();}}
  }
  async void DownloadOnline()
  {
@@ -72,12 +67,12 @@ public partial class MainWindow
   var save=new SaveFileDialog{Title="保存修复整合包",FileName=onlineCatalog.Bundle.FileName,Filter="ZIP 修复包|*.zip"};if(save.ShowDialog(this)!=true)return;
   onlineBusy=true;onlineCancellation=new(TimeSpan.FromMinutes(5));onlineStatus="正在下载，完成后自动核对 SHA256…";ShowOnline();
   try{
-   await onlineSource.DownloadAsync(onlineCatalog.Bundle,save.FileName,new Progress<long>(n=>toast.Text=$"已下载 {n/1024} / {onlineCatalog.Bundle.Size/1024} KB"),onlineCancellation.Token);
+   await onlineSource.DownloadAsync(onlineCatalog.Bundle,save.FileName,new Progress<long>(n=>{if(!neonWindowClosing&&!UiThemes.IsNeon)toast.Text=$"已下载 {n/1024} / {onlineCatalog.Bundle.Size/1024} KB";}),onlineCancellation.Token);
    onlineStatus="下载完成且 SHA256 一致。尚未安装到游戏。";
    MessageBox.Show(this,"已下载并校验：\n"+save.FileName+"\n\n"+(onlineCatalog.Bundle.InstallMode=="manager_payload"?"请进入「安装与回滚」，导入此 ZIP 并选择自己的游戏目录。此包由管理器执行安装。":"请完整解压后运行 Install.cmd，选择自己的游戏目录。"),"下载完成",MessageBoxButton.OK,MessageBoxImage.Information);
   }catch(OperationCanceledException){onlineStatus="下载已取消或超时，未保留未完成文件。";}
   catch(Exception e){onlineStatus="下载未完成："+e.Message;}
-  finally{onlineBusy=false;onlineCancellation.Dispose();onlineCancellation=null;if(currentVisit?.Key=="在线补丁")ShowOnline();}
+  finally{onlineBusy=false;onlineCancellation.Dispose();onlineCancellation=null;if(!neonWindowClosing){if(UiThemes.IsNeon)RefreshNeonWorkbench(preserveViewport:true);else if(currentVisit?.Key=="在线补丁")ShowOnline();}}
  }
  public async Task CaptureOnlineAsync(string directory)
  {

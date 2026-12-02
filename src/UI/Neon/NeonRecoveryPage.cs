@@ -63,6 +63,8 @@ internal sealed partial class NeonWorkbenchView
         var leftCol = new StackPanel();
         leftCol.Children.Add(BuildSnapshotsCard(s, rec, totalSnapBytes));
         leftCol.Children.Add(BuildPatchBatchRollbackCard(s, rec.LatestPatchBatch));
+        leftCol.Children.Add(NeonWidgets.CreateStyledButton(this, "打开补丁操作记录", "NeonGhostButton",
+            () => RequestPatchHistory?.Invoke(), "sm"));
         grid.Children.Add(leftCol);
 
         // Right Column: Live Activity Ledger + Disabled Mod Vault

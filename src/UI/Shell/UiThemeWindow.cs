@@ -84,11 +84,10 @@ public partial class MainWindow
    return;
   }
   bool wasNeon=uiTheme==UiThemes.Neon;
-  if(wasNeon){neonSnapshotRequest++;NeonCancelOwnedPreview();}
+  if(wasNeon){StopNeonGameMonitor();neonSnapshotRequest++;NeonCancelOwnedPreview();}
   uiTheme=theme;
   UiThemes.Active=theme;
   selectedModDetailFolder=null;
-  RefreshThemeButtons();
   if(UiThemes.IsNeon)
   {
    ShowNeonWorkbench();
@@ -97,13 +96,10 @@ public partial class MainWindow
   }
   if(wasNeon)
   {
-   Background=Brushes.Transparent;
-   TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
-   TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
-   Title="尖塔修补站 · "+ManagerUpdates.CurrentVersion;
-   if(!nativeAcrylicActive){nativeAcrylicActive=SpireGlassBackdrop.Enable(this);SetBareGlassTest(false,false);}
-   Content=shell;
+   ShowLegacyShell();
+   if(!nativeAcrylicActive)EnableLegacyBackdrop();
   }
+  RefreshThemeButtons();
   if(backButton!=null)
    backButton.Style=(Style)FindResource(UiThemes.IsClassic?"Ghost":"ModToolbarAction");
   if(page=="模组管理"||page=="本地补丁")ShowMods();

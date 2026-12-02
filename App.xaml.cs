@@ -14,7 +14,7 @@ public partial class App : Application
     static bool IsNeonOffscreenCheck(string arg) => arg is "--capture-neon-exit-probe" or "--capture-neon-motion"
         or "--capture-neon-toggle-repro" or "--capture-neon-workbench" or "--neon-p1-self-test"
         or "--neon-p2-self-test" or "--neon-perf-self-test" or "--neon-session-scan-self-test"
-        or "--neon-recovery-r1-r2-self-test" or "--neon-recovery-r1-r2-cold" or "--neon-core-business-self-test";
+        or "--neon-recovery-r1-r2-self-test" or "--neon-recovery-r1-r2-cold" or "--neon-core-business-self-test" or "--neon-decouple-self-test";
 
     async Task ShutdownNeonCheckAsync(int exitCode)
     {
@@ -104,9 +104,15 @@ public partial class App : Application
                 await NeonRecoveryR1R2Checks.RunAsync(e.Args.Last(), e.Args.FirstOrDefault(a => a.StartsWith("--probe-", StringComparison.Ordinal)));
                 Shutdown(0); return;
             }
+            if(e.Args is ["--neon-decouple-self-test", var decoupleReport])
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                await SpirePatch.MainWindow.RunNeonDecoupleCheckAsync(decoupleReport);
+                Shutdown(0);return;
+            }
             if(e.Args is ["--neon-core-business-self-test", var coreBusinessReport])
             {
-                var testWindow=new MainWindow(onlineStartup:false) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.CheckNeonCoreBusinessAsync(coreBusinessReport);
@@ -114,7 +120,7 @@ public partial class App : Application
             }
             if(e.Args.Contains("--neon-session-scan-self-test"))
             {
-                var testWindow=new MainWindow(onlineStartup:false) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.CheckNeonScanQueueAsync(e.Args.Last(), e.Args.FirstOrDefault(a => a.StartsWith("--probe-", StringComparison.Ordinal)));
@@ -122,7 +128,7 @@ public partial class App : Application
             }
             if(e.Args.Contains("--neon-perf-self-test"))
             {
-                var testWindow=new MainWindow(onlineStartup:false) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.RunNeonPerfChecksAsync(e.Args.Last());
@@ -130,7 +136,7 @@ public partial class App : Application
             }
             if(e.Args.Contains("--neon-p2-self-test"))
             {
-                var testWindow=new MainWindow(onlineStartup:false) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.RunNeonP2ChecksAsync(e.Args.Last());
@@ -138,7 +144,7 @@ public partial class App : Application
             }
             if(e.Args.Contains("--neon-p1-self-test"))
             {
-                var testWindow=new MainWindow(onlineStartup:false) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.RunNeonP1ChecksAsync(e.Args.Last());
@@ -149,13 +155,15 @@ public partial class App : Application
                 string fixtureParent=e.Args.Length>1&&!e.Args[1].StartsWith("--")
                     ?e.Args[1]
                     :Path.Combine(Path.GetTempPath(),"SpirePatch-NeonDemo");
-                var demoWindow=new MainWindow(onlineStartup:false);
+                var demoWindow=new MainWindow(false, null, null, UiThemes.Neon);
                 MainWindow=demoWindow;
                 demoWindow.Show();
                 await demoWindow.SetupNeonIsolatedFixtureAsync(fixtureParent);
                 return;
             }
-            var window=new MainWindow(!e.Args.Any(a=>a.StartsWith("--capture"))) { NeonOffscreenCheck = e.Args.Any(IsNeonOffscreenCheck) };
+            bool neonCheck = e.Args.Any(IsNeonOffscreenCheck);
+            var window=new MainWindow(!e.Args.Any(a=>a.StartsWith("--capture")), null, null,
+                neonCheck ? UiThemes.Neon : null) { NeonOffscreenCheck = neonCheck };
             MainWindow=window;
             if(e.Args.Contains("--manager-update-complete")){string job=e.Args.Last();string expected=ManagerAutoUpdate.Child(AppContext.BaseDirectory,"数据/管理器更新/"+Path.GetFileName(job));if(Path.GetFullPath(job)!=expected)throw new InvalidOperationException("Invalid update completion path.");window.Loaded+=(_,_)=>File.WriteAllText(ManagerAutoUpdate.Child(job,"restart-proof.json"),System.Text.Json.JsonSerializer.Serialize(new{version=ManagerUpdates.CurrentVersion,pid=Environment.ProcessId}));}
             if(e.Args.Any(a=>a.StartsWith("--capture"))) { window.WindowStartupLocation=WindowStartupLocation.Manual;window.Left=-15000;window.Top=-15000;window.ShowActivated=false; }

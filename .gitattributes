@@ -1,0 +1,2 @@
+# The embedded signed installer fixture is checked byte for byte.
+src/Tests/Fixtures/NeonInstallerCommon.ps1 -text

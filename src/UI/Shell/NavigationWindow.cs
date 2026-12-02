@@ -6,13 +6,15 @@ namespace SpirePatch;
 public partial class MainWindow
 {
  record PageVisit(string Key,Action Render,double Offset);
- readonly List<PageVisit> backHistory=[];
+ List<PageVisit> backHistory=null!;
  PageVisit? currentVisit;
  bool returning;
+ int legacyNavigationVisits, legacyControlUpdates;
  Button? backButton,launchButton;
  ScrollViewer? pageScroll;
  void TrackPage(string key,Action render)
  {
+  legacyNavigationVisits++;
   bool changed=currentVisit?.Key!=key;
   if(changed&&!returning&&currentVisit!=null){backHistory.Add(currentVisit with{Offset=pageScroll?.VerticalOffset??0});if(backHistory.Count>60)backHistory.RemoveAt(0);}
   currentVisit=new(key,render,0);
@@ -20,9 +22,9 @@ public partial class MainWindow
  }
  void UpdateGlobalControls()
  {
+  legacyControlUpdates++;
   if(backButton!=null)backButton.IsEnabled=!busy&&!transactionWriting&&backHistory.Count>0;
   if(launchButton!=null)launchButton.IsEnabled=!busy&&!transactionWriting&&selectedInstallRoot!=null;
-  UpdateNeonGlobalControls();
  }
  void ClearNavigation(){backHistory.Clear();currentVisit=null;UpdateGlobalControls();}
  void RememberPage(string key,Action render){if(currentVisit?.Key==key)currentVisit=currentVisit with{Render=render};}
