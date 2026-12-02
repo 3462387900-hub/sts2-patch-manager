@@ -64,6 +64,7 @@ internal sealed class GitHubModUpdates : IDisposable
  }
  public string? Repository(string id)=>bindings.GetValueOrDefault(id);
  public GitHubModResult? Cached(string id)=>checks.GetValueOrDefault(id);
+ public void Invalidate(string id)=>checks.Remove(id);
  public int BindingCount=>bindings.Count;
  public void Bind(string modId,string repositoryInput)
  {

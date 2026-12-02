@@ -1937,21 +1937,29 @@ public partial class MainWindow
             neonWorkbenchView?.ShowToast("当前补丁健康结论已过期或尚未核验，禁止退役。", NeonTone.Amber);
             return;
         }
-        if (busy || transactionWriting) return;
+        string root = selectedInstallRoot;
+        var session = NeonCaptureScanStamp(root);
+        bool Current() => NeonPreviewRootCurrent(root, session.RootEpoch);
+        if (busy || transactionWriting || !NeonCanWrite(root)) return;
 
+        var health = lifecycleReport;
+        var evidence = lifecycleEvidence;
+        string dataRoot = NeonDataRoot;
         busy = true;
         ModTogglePlan? plan = null;
         string? error = null;
         try
         {
-            plan = await Task.Run(() => PatchLifecycle.PreviewRetire(lifecycleReport, patch.PatchId, lifecycleEvidence));
+            plan = await Task.Run(() => PatchLifecycle.PreviewRetire(health, patch.PatchId, evidence, dataRoot));
         }
         catch (Exception ex) { error = ex.Message; }
         finally { busy = false; }
 
+        if (!Current() || busy || transactionWriting || !NeonCanWrite(root)) return;
         if (error != null || plan == null || patch.LifecycleItem == null)
         {
-            bool running = await CheckGameRunningOffUiAsync(selectedInstallRoot);
+            bool running = await CheckGameRunningOffUiAsync(root, IsolatedNeonCapture ? neonTestBeforePreviewGameCheck : null);
+            if (!Current() || busy || transactionWriting || !NeonCanWrite(root)) return;
             neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
                 Title: $"无法安全退役 · {patch.Name}",
                 Subtitle: patch.PatchId,
@@ -1966,9 +1974,10 @@ public partial class MainWindow
             return;
         }
 
+        if (!HasValidLifecycleReport || !ReferenceEquals(lifecycleReport, health)) return;
         retirePreview = plan;
         retiringItem = patch.LifecycleItem;
-        string relSrc = Path.GetRelativePath(selectedInstallRoot, plan.Folder);
+        string relSrc = Path.GetRelativePath(root, plan.Folder);
         var ev = patch.LifecycleItem.Evidence;
 
         neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
@@ -1988,33 +1997,53 @@ public partial class MainWindow
                 ])
             ],
             ConfirmLabel: "确认安全退役（移入保留区）",
-            OnConfirmAsync: () => NeonConfirmRetirePatchAsync(plan, patch.LifecycleItem),
+            OnConfirmAsync: () => NeonConfirmRetirePatchAsync(plan, patch.LifecycleItem, session),
             PlainSummary: $"原模组已确认修复此问题，现在可将「{patch.Name}」安全移入停用保留区（不删除文件，之后随时可恢复）。"));
     }
 
-    async Task NeonConfirmRetirePatchAsync(ModTogglePlan plan, LifecyclePatchItem item)
+    async Task NeonConfirmRetirePatchAsync(ModTogglePlan plan, LifecyclePatchItem item,
+        NeonScanStamp? previewSession = null)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || !NeonCanWrite(plan.Root)) return;
+        var session = previewSession ?? NeonCaptureScanStamp(plan.Root);
+        bool Current() => NeonPreviewRootCurrent(plan.Root, session.RootEpoch);
+        if (busy || transactionWriting || !Current() || !NeonCanWrite(plan.Root)) return;
+        string dataRoot = NeonDataRoot;
         retirePreview = null;
         retiringItem = null;
         busy = true;
         transactionWriting = true;
         try
         {
-            await Task.Run(() => GameEnvironment.WithLock(plan.Root, () =>
+            string? auditWarning;
+            try
             {
-                var proof = item.Evidence ?? throw new InvalidOperationException("缺少可审核的上游修复证据，请重新预览。");
-                if (proof.ReviewStatus != "approved" || proof.Decision is not ("fixed_upstream" or "incompatible") ||
-                    !PatchLifecycle.MatchesEvidence(plan.Root, ModManager.Scan(plan.Root, NeonDataRoot), proof))
-                    throw new InvalidOperationException("原 MOD 的文件指纹在预览后发生变化，请重新扫描并核对。");
-                ModManager.Apply(plan);
-                return true;
-            }));
-            string? auditWarning = null;
-            try { PatchLifecycle.RecordRetirement(plan.Root, NeonDataRoot, item, plan); }
-            catch (Exception e) { auditWarning = "退役审计记录写入失败：" + e.Message; }
+                auditWarning = await Task.Run(() => GameEnvironment.WithLock(plan.Root, () =>
+                {
+                    var proof = item.Evidence ?? throw new InvalidOperationException("缺少可审核的上游修复证据，请重新预览。");
+                    if (proof.ReviewStatus != "approved" || proof.Decision is not ("fixed_upstream" or "incompatible") ||
+                        !PatchLifecycle.MatchesEvidence(plan.Root, ModManager.Scan(plan.Root, dataRoot), proof))
+                        throw new InvalidOperationException("原 MOD 的文件指纹在预览后发生变化，请重新扫描并核对。");
+                    ModManager.Apply(plan);
+                    try
+                    {
+                        PatchLifecycle.RecordRetirement(plan.Root, dataRoot, item, plan);
+                        return (string?)null;
+                    }
+                    catch (Exception ex) { return "退役审计记录写入失败：" + ex.Message; }
+                }));
+            }
+            catch (Exception ex)
+            {
+                if (!Current()) return;
+                modFileWatcher.DeferQuietPeriod();
+                InvalidateLifecycle("退役未完成，请重新扫描核对：" + ex.Message);
+                NeonPublishWriteReceipt(new(NeonWriteState.NotCommitted, "退役未完成：" + ex.Message));
+                return;
+            }
 
+            if (!Current()) return;
+            modFileWatcher.DeferQuietPeriod();
             installPreview = null;
             lastInstallResult = null;
             ClearSelection();
@@ -2022,21 +2051,22 @@ public partial class MainWindow
             report = null;
             states = [];
             demo = false;
-            await NeonScanAndPublishAsync(plan.Root);
-            InvalidateLifecycle(item.Patch.Name + " 已安全退役至停用保留区，请重新核验补丁健康。" + (auditWarning == null ? "" : " " + auditWarning));
-            RecordNeonActivity("patch", $"安全退役独立补丁「{item.Patch.Name}」（移入停用保留区并写入审计记录）。");
-            neonWorkbenchView?.ShowToast($"已安全退役 {item.Patch.Name}（已移入停用保留区并写入审计记录）");
-        }
-        catch (Exception ex)
-        {
-            InvalidateLifecycle("退役未完成，请重新扫描核对：" + ex.Message);
-            neonWorkbenchView?.ShowToast("退役未完成：" + ex.Message, NeonTone.Cinnabar);
+            string summary = $"{item.Patch.Name} 已移入停用保留区";
+            InvalidateLifecycle(summary + "，请重新核验补丁健康。");
+            bool published = await NeonScanAndPublishAsync(plan.Root);
+            if (!Current()) return;
+            RecordNeonActivity("patch", summary +
+                (auditWarning == null ? "，退役审计记录已保存。" : "，" + auditWarning) +
+                (published ? "" : " 后续清单待重新扫描。"));
+            NeonPublishWriteReceipt(new(NeonWriteState.Committed,
+                summary + (auditWarning == null ? "，退役审计已保存" : ""),
+                ScanFailed: !published, RefreshWarning: auditWarning));
         }
         finally
         {
             busy = false;
             transactionWriting = false;
-            RefreshNeonWorkbench(preserveViewport: true);
+            if (Current()) RefreshNeonWorkbench(preserveViewport: true);
         }
     }
 

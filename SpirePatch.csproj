@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="data/workshop-source-index.json" LogicalName="SpirePatch.WorkshopSourceIndex.json" />
+    <EmbeddedResource Include="src/Tests/Fixtures/NeonInstallerCommon.ps1" LogicalName="SpirePatch.NeonInstallerFixture.Common.ps1" />
     <PackageReference Include="SharpCompress" Version="0.50.7" />
     <Resource Include="assets\SpirePatch.ico" />
     <Resource Include="assets\SpirePatch-256.png" />

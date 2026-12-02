@@ -110,10 +110,10 @@ internal static class PatchLifecycle
   return new(history,patches.ToArray(),evidenceStatus,DateTimeOffset.Now,root);
  }
 
- internal static ModTogglePlan PreviewRetire(PatchLifecycleReport report,string componentId,LifecycleRegistry registry)
+ internal static ModTogglePlan PreviewRetire(PatchLifecycleReport report,string componentId,LifecycleRegistry registry,string? recoveryDataRoot=null)
  {
   var root=GameEnvironment.Root(report.Root);
-  var inventory=ModManager.Scan(root);
+  var inventory=ModManager.Scan(root,recoveryDataRoot);
   if(inventory.Issues.Count>0)throw new InvalidOperationException("模组清单异常，不能安全停用。");
   var current=Catalog.Scan(root);
   var item=Evaluate(root,report.History,registry,report.EvidenceStatus,current,inventory).Patches

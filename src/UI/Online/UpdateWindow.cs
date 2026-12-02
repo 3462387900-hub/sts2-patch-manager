@@ -96,79 +96,137 @@ public partial class MainWindow
   ManagerUpdates.StableVersion(ManagerUpdates.CoreVersion(release.Version))>
    ManagerUpdates.StableVersion(ManagerUpdates.CurrentVersion);
  void DeferManagerUpdate(){if(managerUpdateBusy||managerCleanupBusy)return;if(backHistory.Count>0)GoBack();else ShowOverview();}
- bool CanUpdateManager=>!managerUpdateBusy&&!managerCleanupBusy&&!busy&&!transactionWriting&&!onlineBusy;
- async void CleanupOldManagerFiles()
+ bool ManagerCleanupCanContinue=>!managerUpdateBusy&&!busy&&!transactionWriting&&!onlineBusy;
+ bool CanUpdateManager=>!managerCleanupBusy&&ManagerCleanupCanContinue;
+
+ string ManagerCleanupRoot(string? fixtureRoot)
+ {
+  if(fixtureRoot==null)return AppContext.BaseDirectory;
+  if(!IsolatedNeonCapture||!Path.IsPathFullyQualified(fixtureRoot))
+   throw new InvalidOperationException("旧版本清理的替代目录仅供隔离验收使用。");
+  string relative=Path.GetRelativePath(NeonDataRoot,fixtureRoot);
+  return BundleInstaller.Child(NeonDataRoot,relative);
+ }
+
+ async Task RefreshManagerCleanupUiAsync()
+ {
+  if(UiThemes.IsNeon&&neonWorkbenchView!=null)
+   await RefreshNeonWorkbenchAsync(preserveViewport:true);
+  else if(currentVisit?.Key=="检查更新")ShowManagerUpdates();
+ }
+
+ static string ManagerCleanupResultText(ManagerCleanupResult result)=>
+  $"已清理 {result.Removed} 项，释放 {result.FreedBytes/1024d/1024d:F1} MiB。"+
+  (result.Errors.Length>0?" 部分文件未能清理："+string.Join("；",result.Errors.Take(2)):"");
+
+ void CleanupOldManagerFiles()=>_=CleanupOldManagerFilesAsync();
+
+ async Task CleanupOldManagerFilesAsync(string? fixtureRoot=null)
  {
   if(!CanUpdateManager)return;
+  string root=ManagerCleanupRoot(fixtureRoot);
+  var view=UiThemes.IsNeon?neonWorkbenchView:null;
   managerCleanupBusy=true;
   bool openedNeonModal=false;
-  if(UiThemes.IsNeon&&neonWorkbenchView!=null)RefreshNeonWorkbench(preserveViewport:true);else ShowManagerUpdates();
   try
   {
-   var preview=await Task.Run(()=>ManagerUpdateCleanup.Preview(AppContext.BaseDirectory));
-   if(preview.Items.Length==0)managerCleanupStatus="未发现可安全清理的历史更新文件。";
-   else
+   await RefreshManagerCleanupUiAsync();
+   var preview=await Task.Run(()=>ManagerUpdateCleanup.Preview(root));
+   if(view!=null&&(!UiThemes.IsNeon||!ReferenceEquals(view,neonWorkbenchView)||neonWindowClosing))return;
+   if(!ManagerCleanupCanContinue||view?.IsModalOpen==true)
    {
-    var size=(preview.Bytes/1024d/1024d).ToString("F1");
-    if(UiThemes.IsNeon&&neonWorkbenchView!=null)
-    {
-     managerCleanupBusy=false;
-     openedNeonModal=true;
-     neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
-      Title:"清理旧版本更新文件",
-      Subtitle:$"预计释放 {size} MiB · 包含 {preview.Jobs} 个历史任务与 {preview.Downloads} 个旧 ZIP",
-      GameRunning:false,
-      BlockedReason:null,
-      AutoSnapshotNote:"最近一次成功更新的回滚记录、个人设置、MOD 与游戏文件均会完整保留。",
-      BoundaryNote:"仅清理可确认归属的历史更新任务与旧安装包，清理后的历史更新任务不可恢复。",
-      Token:"MGR-CLEAN",
-      Groups:[new NeonDiffGroup("待清理项目概览",[new NeonDiffLine("del","清理",$"{preview.Jobs} 个历史更新任务 + {preview.Downloads} 个旧版 ZIP",$"{size} MiB")])],
-      ConfirmLabel:"确认清理旧版本文件",
-      Danger:true,
-      OnConfirmAsync:async()=>{
-       managerCleanupBusy=true;
-       RefreshNeonWorkbench(preserveViewport:true);
-       try{
-        var result=await Task.Run(()=>ManagerUpdateCleanup.Clean(AppContext.BaseDirectory,preview));
-        managerCleanupStatus=$"已清理 {result.Removed} 项，释放 {result.FreedBytes/1024d/1024d:F1} MiB。"+
-         (result.Errors.Length>0?" 部分文件未能清理："+string.Join("；",result.Errors.Take(2)):"");
-       }
-       catch(Exception ex){managerCleanupStatus="清理未完成："+ex.Message;}
-       finally{managerCleanupBusy=false;RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerCleanupStatus);}
-      },
-      PlainSummary:$"预计可安全释放 {size} MiB（{preview.Jobs} 个历史任务、{preview.Downloads} 个旧 ZIP），最近一次回滚记录与个人设置保持保留。"));
-     return;
-    }
-    var approve=MessageBox.Show(this,$"预计释放 {size} MiB，包含 {preview.Jobs} 个历史更新任务和 {preview.Downloads} 个旧版 ZIP。\n\n最近一次成功更新的回滚记录、个人设置、MOD 和游戏文件会保留。清理后的历史更新任务不可恢复。\n\n确认清理吗？",
-     "确认清理旧版本文件",MessageBoxButton.YesNo,MessageBoxImage.Warning);
-    if(approve==MessageBoxResult.Yes)
-    {
-     var result=await Task.Run(()=>ManagerUpdateCleanup.Clean(AppContext.BaseDirectory,preview));
-     managerCleanupStatus=$"已清理 {result.Removed} 项，释放 {result.FreedBytes/1024d/1024d:F1} MiB。"+
-      (result.Errors.Length>0?" 部分文件未能清理："+string.Join("；",result.Errors.Take(2)):"");
-    }
-    else managerCleanupStatus="已取消清理，所有文件保持不变。";
+    managerCleanupStatus="正在处理其他操作，请完成后重新预览清理。";
+    return;
    }
+   if(preview.Items.Length==0)
+   {
+    managerCleanupStatus="未发现可安全清理的历史更新文件。";
+    return;
+   }
+
+   var size=(preview.Bytes/1024d/1024d).ToString("F1");
+   if(view!=null)
+   {
+    view.OpenTransactionModal(new NeonTransactionConfig(
+     Title:"清理旧版本更新文件",
+     Subtitle:$"预计释放 {size} MiB · 包含 {preview.Jobs} 个历史任务与 {preview.Downloads} 个旧 ZIP",
+     GameRunning:false,
+     BlockedReason:null,
+     AutoSnapshotNote:"最近一次成功更新的回滚记录、个人设置、MOD 与游戏文件均会完整保留。",
+     BoundaryNote:"仅清理可确认归属的历史更新任务与旧安装包，清理后的历史更新任务不可恢复。",
+     Token:"MGR-CLEAN",
+     Groups:[new NeonDiffGroup("待清理项目概览",[new NeonDiffLine("del","清理",$"{preview.Jobs} 个历史更新任务 + {preview.Downloads} 个旧版 ZIP",$"{size} MiB")])],
+     ConfirmLabel:"确认清理旧版本文件",
+     Danger:true,
+     OnConfirmAsync:async()=>
+     {
+      if(!UiThemes.IsNeon||!ReferenceEquals(view,neonWorkbenchView)||neonWindowClosing)return;
+      if(!CanUpdateManager||view.IsModalOpen)
+      {
+       view.ShowToast("旧版本清理未执行：有其他操作正在处理，请完成后重新预览。",NeonTone.Amber);
+       return;
+      }
+      managerCleanupBusy=true;
+      try
+      {
+       string confirmedRoot=ManagerCleanupRoot(fixtureRoot);
+       managerCleanupStatus=ManagerCleanupResultText(
+        await Task.Run(()=>ManagerUpdateCleanup.Clean(confirmedRoot,preview)));
+      }
+      catch(Exception ex){managerCleanupStatus="清理未完成："+ex.Message;}
+      finally
+      {
+       managerCleanupBusy=false;
+       await RefreshManagerCleanupUiAsync();
+       if(UiThemes.IsNeon&&ReferenceEquals(view,neonWorkbenchView)&&!neonWindowClosing)
+        view.ShowToast(managerCleanupStatus);
+      }
+     },
+     PlainSummary:$"预计可安全释放 {size} MiB（{preview.Jobs} 个历史任务、{preview.Downloads} 个旧 ZIP），最近一次回滚记录与个人设置保持保留。"));
+    openedNeonModal=true;
+    return;
+   }
+
+   var approve=MessageBox.Show(this,$"预计释放 {size} MiB，包含 {preview.Jobs} 个历史更新任务和 {preview.Downloads} 个旧 ZIP。\\n\\n最近一次成功更新的回滚记录、个人设置、MOD 和游戏文件会保留。清理后的历史更新任务不可恢复。\\n\\n确认清理吗？",
+    "确认清理旧版本文件",MessageBoxButton.YesNo,MessageBoxImage.Warning);
+   if(approve!=MessageBoxResult.Yes)managerCleanupStatus="已取消清理，所有文件保持不变。";
+   else if(!ManagerCleanupCanContinue)managerCleanupStatus="正在处理其他操作，请完成后重新预览清理。";
+   else managerCleanupStatus=ManagerCleanupResultText(await Task.Run(()=>ManagerUpdateCleanup.Clean(root,preview)));
   }
   catch(Exception ex){managerCleanupStatus="清理未执行："+ex.Message;}
-  finally{managerCleanupBusy=false;if(UiThemes.IsNeon&&neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);if(!openedNeonModal&&!string.IsNullOrWhiteSpace(managerCleanupStatus))neonWorkbenchView.ShowToast(managerCleanupStatus);}else if(currentVisit?.Key=="检查更新")ShowManagerUpdates();}
+  finally
+  {
+   managerCleanupBusy=false;
+   await RefreshManagerCleanupUiAsync();
+   if(view!=null&&!openedNeonModal&&UiThemes.IsNeon&&ReferenceEquals(view,neonWorkbenchView)&&!neonWindowClosing)
+    view.ShowToast(managerCleanupStatus);
+  }
  }
- internal async Task CleanupOnNormalLaunchAsync()
+
+ internal async Task CleanupOnNormalLaunchAsync(string? fixtureRoot=null)
  {
+  string root=ManagerCleanupRoot(fixtureRoot);
+  bool ModalOpen()=>UiThemes.IsNeon&&neonWorkbenchView?.IsModalOpen==true;
+  bool CanStart()=>CanUpdateManager&&!neonWindowClosing&&!ModalOpen();
+  await Task.Delay(1200);
+  for(int retry=0;retry<30&&!CanStart()&&!neonWindowClosing;retry++)
+   await Task.Delay(500);
+  if(!CanStart())return;
+
+  managerCleanupBusy=true;
   try
   {
-   await Task.Delay(1200);
-   for(int retry=0;retry<30&&(managerUpdateBusy||busy||transactionWriting||onlineBusy);retry++)
-    await Task.Delay(500);
-   if(!CanUpdateManager)return;
-   managerCleanupBusy=true;
-   var preview=await Task.Run(()=>ManagerUpdateCleanup.Preview(AppContext.BaseDirectory));
-   if(preview.Items.Length==0)return;
-   var result=await Task.Run(()=>ManagerUpdateCleanup.Clean(AppContext.BaseDirectory,preview));
+   var preview=await Task.Run(()=>ManagerUpdateCleanup.Preview(root));
+   if(preview.Items.Length==0||!ManagerCleanupCanContinue||neonWindowClosing||ModalOpen())return;
+   var result=await Task.Run(()=>ManagerUpdateCleanup.Clean(root,preview));
    if(result.Removed>0)managerCleanupStatus=$"自动清理了 {result.Removed} 项历史文件，释放 {result.FreedBytes/1024d/1024d:F1} MiB；最近一次回滚备份已保留。";
   }
-  catch(Exception){/* Startup cleanup is best effort and must never block the manager. */}
-  finally{managerCleanupBusy=false;if(currentVisit?.Key=="检查更新")ShowManagerUpdates();}
+  catch(Exception){/* Startup cleanup is best effort. */}
+  finally
+  {
+   managerCleanupBusy=false;
+   if(!neonWindowClosing)await RefreshManagerCleanupUiAsync();
+  }
  }
  bool ConfirmManagerUpdate()=>MessageBox.Show(this,"将下载并校验新版，自动保存当前程序备份，然后关闭此窗口、替换程序并重新打开。\n\n设置、缓存、原快捷方式与游戏模组会保留。现在更新吗？","更新管理器",MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes;
  async void DownloadAndApplyManagerUpdate()=>await DownloadAndApplyManagerUpdateCoreAsync(false);

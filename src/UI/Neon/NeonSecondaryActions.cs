@@ -56,6 +56,8 @@ public partial class MainWindow
                 {
                     sources.ClearBaseline(id);
                     updates.Invalidate(id);
+                    if (string.Equals(githubRoot, root, StringComparison.OrdinalIgnoreCase))
+                        githubModUpdates?.Invalidate(id);
                 }
                 modSourceCheckWorkflow?.InvalidateAll();
                 return null;
@@ -341,7 +343,10 @@ public partial class MainWindow
         if (requestedIds.Length == 0) return;
 
         string root = selectedInstallRoot;
+        var session = NeonCaptureScanStamp(root);
+        if (!NeonCanWrite(root)) return;
         bool running = await CheckGameRunningOffUiAsync(root);
+        if (busy || transactionWriting || !NeonPreviewRootCurrent(root, session.RootEpoch) || !NeonCanWrite(root)) return;
         if (running)
         {
             neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
@@ -374,7 +379,8 @@ public partial class MainWindow
                 : await Task.Run(() => Catalog.Scan(root), cts.Token);
             selection = await Task.Run(() => SelectionPlanner.Resolve(root, requestedIds, currentScan), cts.Token);
             var pkg = await GetPreparedPackageAsync(cts.Token, msg => Dispatcher.BeginInvoke(() => neonWorkbenchView?.ShowToast(msg)));
-            preview = await installer.RunAsync(pkg, root, "Preview", selectedIds: selection.Requested);
+            if (!NeonPreviewRootCurrent(root, session.RootEpoch) || !NeonCanWrite(root)) return;
+            preview = await NeonPatchInstaller().RunAsync(pkg, root, "Preview", selectedIds: selection.Requested);
         }
         catch (Exception ex) { error = ex.Message; }
         finally
@@ -383,6 +389,7 @@ public partial class MainWindow
             if (ReferenceEquals(preparationCancellation, cts)) preparationCancellation = null;
         }
 
+        if (!NeonPreviewRootCurrent(root, session.RootEpoch) || busy || transactionWriting || !NeonCanWrite(root)) return;
         if (error != null || preview == null || selection == null)
         {
             neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
@@ -399,6 +406,11 @@ public partial class MainWindow
             return;
         }
 
+        NeonOpenPatchInstallModal(preview, selection, session);
+    }
+
+    void NeonOpenPatchInstallModal(InstallResult preview, PatchSelection selection, NeonScanStamp session)
+    {
         installPreview = preview;
         var planView = new PlanPresentation(preview);
         var groups = new List<NeonDiffGroup>();
@@ -418,7 +430,7 @@ public partial class MainWindow
         string includedNames = string.Join("、", (preview.SelectedIds ?? selection.Included)
             .Select(id => Catalog.All.FirstOrDefault(p => p.Id.Equals(id, StringComparison.OrdinalIgnoreCase))?.Name ?? id));
 
-        neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
+        neonWorkbenchView!.OpenTransactionModal(new NeonTransactionConfig(
             Title: planView.Title,
             Subtitle: $"本次范围：{includedNames}",
             GameRunning: false,
@@ -430,55 +442,89 @@ public partial class MainWindow
             Token: preview.Token,
             Groups: groups,
             ConfirmLabel: preview.Changed > 0 ? planView.Confirm : "",
-            OnConfirmAsync: preview.Changed > 0 ? () => NeonConfirmPatchTransactionAsync(preview) : null));
+            OnConfirmAsync: preview.Changed > 0 ? () => NeonConfirmPatchTransactionAsync(preview, session) : null));
     }
 
-    async Task NeonConfirmPatchTransactionAsync(InstallResult preview)
+    BundleInstaller NeonPatchInstaller() => neonFixtureDataRoot == null ? installer :
+        IsolatedNeonCapture ? new BundleInstaller(NeonDataRoot) :
+        throw new InvalidOperationException("补丁安装器隔离样本与当前目录不一致。");
+
+    async Task NeonConfirmPatchTransactionAsync(InstallResult preview, NeonScanStamp? previewSession = null)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || !NeonCanWrite(preview.Root) || preparedPackage == null) return;
+        var session = previewSession ?? NeonCaptureScanStamp(preview.Root);
+        if (busy || transactionWriting || !NeonPreviewRootCurrent(session.Root, session.RootEpoch) ||
+            !NeonCanWrite(preview.Root) || preparedPackage is not { } package) return;
+
         bool undo = preview.Mode == "RollbackPreview";
+        string operation = undo ? "补丁批次回滚" : "补丁安装";
         busy = true;
         transactionWriting = true;
         installPreview = null;
         try
         {
-            var result = await installer.RunAsync(
-                preparedPackage,
-                preview.Root,
-                undo ? "Rollback" : "Install",
-                preview.Token,
-                !undo && preview.SelectedIds?.Length > 0 ? preview.SelectedIds : null);
+            InstallResult result;
+            try
+            {
+                result = await NeonPatchInstaller().RunAsync(package, preview.Root, undo ? "Rollback" : "Install",
+                    preview.Token, !undo && preview.SelectedIds?.Length > 0 ? preview.SelectedIds : null);
+            }
+            catch (Exception ex)
+            {
+                if (!NeonPreviewRootCurrent(session.Root, session.RootEpoch)) return;
+                modFileWatcher.DeferQuietPeriod();
+                NeonPublishWriteReceipt(new(NeonWriteState.NotCommitted, $"{operation}未能确认完成：{ex.Message}"));
+                return;
+            }
+
+            if (!NeonPreviewRootCurrent(session.Root, session.RootEpoch)) return;
+            modFileWatcher.DeferQuietPeriod();
             lastInstallResult = result;
             ClearCoop();
             ClearSelection();
-            var stamp = NeonCaptureScanStamp(preview.Root);
-            var definitions = sourceCurrent && onlineCatalog != null ? onlineCatalog.Patches : Catalog.Bundled;
-            string? revision = sourceCurrent ? onlineCatalog?.Commit : null;
-            var scanned = await Task.Run(() => (Inventory: ModManager.Scan(preview.Root, NeonDataRoot),
-                Report: Catalog.Scan(preview.Root, definitions, revision)));
-            NeonTryPublishInventory(stamp, scanned.Inventory, () =>
+            modInventoryDirty = true;
+            report = null;
+            states = [];
+            demo = false;
+            InvalidateLifecycle($"已执行{operation}，请重新核验补丁健康状态。");
+
+            bool published = false;
+            string? scanWarning = null;
+            try
             {
-                report = scanned.Report;
-                scannedCatalog = definitions;
-                states = scanned.Report.Patches;
-                demo = false;
-            });
-            InvalidateLifecycle(undo ? "已完成补丁批次回滚，请重新核验补丁健康状态。" : "补丁安装完成，旧健康基线已刷新，请重新核验。");
-            RecordNeonActivity(undo ? "restore" : "patch",
-                undo ? $"完成了最近一次补丁批次回滚（共还原 {result.Changed} 个文件）。"
-                     : $"安装并校验修复补丁完成（变更 {result.Changed} 个文件，备份：{result.Backup}）。");
-            neonWorkbenchView?.ShowToast(undo ? "已完成最近一次补丁批次回滚" : $"补丁安装并校验完成（变更 {result.Changed} 个文件）");
-        }
-        catch (Exception ex)
-        {
-            neonWorkbenchView?.ShowToast((undo ? "回滚未完成：" : "安装未完成：") + ex.Message, NeonTone.Cinnabar);
+                var stamp = NeonCaptureScanStamp(preview.Root);
+                var definitions = sourceCurrent && onlineCatalog != null ? onlineCatalog.Patches : Catalog.Bundled;
+                string? revision = sourceCurrent ? onlineCatalog?.Commit : null;
+                string dataRoot = NeonDataRoot;
+                var scanned = await Task.Run(() => (
+                    Inventory: IsolatedNeonCapture && neonTestScanOverride is { } scan
+                        ? scan(preview.Root) : ModManager.Scan(preview.Root, dataRoot),
+                    Report: Catalog.Scan(preview.Root, definitions, revision)));
+                if (!NeonPreviewRootCurrent(session.Root, session.RootEpoch)) return;
+                published = NeonTryPublishInventory(stamp, scanned.Inventory, () =>
+                {
+                    report = scanned.Report;
+                    scannedCatalog = definitions;
+                    states = scanned.Report.Patches;
+                });
+            }
+            catch (Exception ex)
+            {
+                if (!NeonPreviewRootCurrent(session.Root, session.RootEpoch)) return;
+                scanWarning = ex.Message;
+            }
+
+            string summary = $"{operation}已落盘（变更 {result.Changed} 个文件，备份：{result.Backup}）";
+            RecordNeonActivity(undo ? "restore" : "patch", summary + (published ? "" : "，后续清单待重新扫描。"));
+            NeonPublishWriteReceipt(new(NeonWriteState.Committed, summary, ScanFailed: !published,
+                RefreshWarning: scanWarning));
         }
         finally
         {
             busy = false;
             transactionWriting = false;
-            RefreshNeonWorkbench(preserveViewport: true);
+            if (NeonPreviewRootCurrent(session.Root, session.RootEpoch))
+                RefreshNeonWorkbench(preserveViewport: true);
         }
     }
 
@@ -1478,7 +1524,11 @@ public partial class MainWindow
         using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || modInventoryDirty || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string gameRoot = selectedInstallRoot;
-        bool running = await CheckGameRunningOffUiAsync(gameRoot);
+        var session = NeonCaptureScanStamp(gameRoot);
+        if (!NeonCanWrite(gameRoot)) return;
+        bool running = await CheckGameRunningOffUiAsync(gameRoot, IsolatedNeonCapture ? neonTestBeforePreviewGameCheck : null);
+        if (!NeonPreviewRootCurrent(gameRoot, session.RootEpoch) || busy || transactionWriting ||
+            modInventoryDirty || !NeonCanWrite(gameRoot)) return;
         busy = true;
         ModEnvironmentSnapshotPreview? preview = null;
         string? error = null;
@@ -1489,6 +1539,8 @@ public partial class MainWindow
         catch (Exception ex) { error = ex.Message; }
         finally { busy = false; }
 
+        if (!NeonPreviewRootCurrent(gameRoot, session.RootEpoch) || busy || transactionWriting ||
+            modInventoryDirty || !NeonCanWrite(gameRoot)) return;
         if (error != null || preview == null)
         {
             neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
@@ -1524,27 +1576,42 @@ public partial class MainWindow
             Token: p.Token,
             Groups: [new NeonDiffGroup("文件与目录变化预览", lines)],
             ConfirmLabel: "确认并恢复此环境",
-            OnConfirmAsync: () => NeonConfirmEnvironmentRestoreAsync(gameRoot, p),
+            OnConfirmAsync: () => NeonConfirmEnvironmentRestoreAsync(gameRoot, p, session),
             PlainSummary: $"将把 MOD 环境还原到「{p.Purpose}」时刻（预计恢复新增 {p.AddedFiles:N0} 个、替换 {p.ChangedFiles:N0} 个、当前移除 {p.RemovedFiles:N0} 个文件）；不修改游戏本体与存档。"));
     }
 
-    async Task NeonConfirmEnvironmentRestoreAsync(string gameRoot, ModEnvironmentSnapshotPreview preview)
+    async Task NeonConfirmEnvironmentRestoreAsync(string gameRoot, ModEnvironmentSnapshotPreview preview,
+        NeonScanStamp? previewSession = null)
     {
         using var ioScope = CoordinateNeonRootIo();
-        if (busy || transactionWriting || !NeonCanWrite(gameRoot)) return;
+        var session = previewSession ?? NeonCaptureScanStamp(gameRoot);
+        if (busy || transactionWriting)
+        {
+            neonWorkbenchView?.ShowToast("环境恢复未执行：有其他操作正在处理，请完成后重新预览。", NeonTone.Amber);
+            return;
+        }
+        if (!NeonPreviewRootCurrent(gameRoot, session.RootEpoch))
+        {
+            neonWorkbenchView?.ShowToast("环境恢复未执行：目录或界面已切换，请重新预览。", NeonTone.Amber);
+            return;
+        }
+        if (!NeonCanWrite(gameRoot)) return;
         string[] previousIds = modInventory?.Mods.Select(m => m.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
         busy = true;
         transactionWriting = true;
         try
         {
             var workflowResult = await NeonSnapshotWorkflow(gameRoot).ConfirmRestoreAsync(preview, previousIds);
+            if (!NeonPreviewRootCurrent(gameRoot, session.RootEpoch)) return;
             modFileWatcher.DeferQuietPeriod();
             var result = workflowResult.Restore;
             InvalidateLifecycle("MOD 环境已恢复至历史快照，旧的补丁健康结论已自动失效，请重新核验。");
             report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; lastInstallResult = null; modTogglePreview = null;
 
             // The restore service's internal scan has no watcher stamp. Scan again under our boundary.
-            if (workflowResult.RefreshedInventory != null && await NeonScanAndPublishAsync(gameRoot))
+            bool published = workflowResult.RefreshedInventory != null && await NeonScanAndPublishAsync(gameRoot);
+            if (!NeonPreviewRootCurrent(gameRoot, session.RootEpoch)) return;
+            if (published)
             {
                 RecordNeonActivity("restore",
                     $"已恢复完整环境快照「{preview.Purpose}」（自动生成恢复前保护快照 {result.SafetySnapshotId[..8]}）。");
@@ -1554,22 +1621,24 @@ public partial class MainWindow
             else
             {
                 modInventoryDirty = true;
-                RecordNeonActivity("restore",
-                    $"已恢复完整环境快照「{preview.Purpose}」，但后续清单重扫受阻：{workflowResult.RefreshError}。");
+                string warning = workflowResult.RefreshError ?? "未能提交最新清单";
+                RecordNeonActivity("restore", $"已恢复完整环境快照「{preview.Purpose}」，后续清单待扫描：{warning}。");
                 neonWorkbenchView?.ShowToast(
-                    $"已恢复快照「{preview.Purpose}」，但重新扫描失败：{workflowResult.RefreshError}，请点击重新扫描。",
+                    $"已恢复快照「{preview.Purpose}」，但后续清单待扫描：{warning}，请点击重新扫描。",
                     NeonTone.Amber);
             }
         }
         catch (Exception ex)
         {
-            neonWorkbenchView?.ShowToast("环境恢复未完成：" + ex.Message, NeonTone.Cinnabar);
+            if (NeonPreviewRootCurrent(gameRoot, session.RootEpoch))
+                neonWorkbenchView?.ShowToast("环境恢复未完成：" + ex.Message, NeonTone.Cinnabar);
         }
         finally
         {
             busy = false;
             transactionWriting = false;
-            RefreshNeonWorkbench(preserveViewport: true);
+            if (NeonPreviewRootCurrent(gameRoot, session.RootEpoch))
+                RefreshNeonWorkbench(preserveViewport: true);
         }
     }
 
@@ -1601,9 +1670,15 @@ public partial class MainWindow
 
     async Task NeonPreviewPatchBatchRollbackAsync()
     {
+        using var ioScope = CoordinateNeonRootIo();
         if (busy || transactionWriting || selectedInstallRoot == null || neonWorkbenchView == null) return;
         string root = selectedInstallRoot;
-        bool running = await CheckGameRunningOffUiAsync(root);
+        var session = NeonCaptureScanStamp(root);
+        if (!NeonCanWrite(root)) return;
+
+        bool Allowed() => NeonPreviewRootCurrent(root, session.RootEpoch) && !transactionWriting && NeonCanWrite(root);
+        bool running = await CheckGameRunningOffUiAsync(root, IsolatedNeonCapture ? neonTestBeforePreviewGameCheck : null);
+        if (busy || !Allowed()) return;
         if (running)
         {
             neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
@@ -1627,8 +1702,13 @@ public partial class MainWindow
         preparationCancellation = cts;
         try
         {
-            var pkg = await GetPreparedPackageAsync(cts.Token, msg => Dispatcher.BeginInvoke(() => neonWorkbenchView?.ShowToast(msg)));
-            preview = await installer.RunAsync(pkg, root, "RollbackPreview");
+            var pkg = await GetPreparedPackageAsync(cts.Token, msg => Dispatcher.BeginInvoke(() =>
+            {
+                if (NeonPreviewRootCurrent(root, session.RootEpoch)) neonWorkbenchView?.ShowToast(msg);
+            }));
+            if (!Allowed()) return;
+            preview = await NeonPatchInstaller().RunAsync(pkg, root, "RollbackPreview");
+            if (!Allowed()) return;
         }
         catch (Exception ex) { error = ex.Message; }
         finally
@@ -1637,6 +1717,7 @@ public partial class MainWindow
             if (ReferenceEquals(preparationCancellation, cts)) preparationCancellation = null;
         }
 
+        if (busy || !Allowed()) return;
         if (error != null || preview == null)
         {
             neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
@@ -1674,7 +1755,7 @@ public partial class MainWindow
             Groups: groups,
             ConfirmLabel: preview.Changed > 0 ? planView.Confirm : "",
             Danger: true,
-            OnConfirmAsync: preview.Changed > 0 ? () => NeonConfirmPatchTransactionAsync(preview) : null,
+            OnConfirmAsync: preview.Changed > 0 ? () => NeonConfirmPatchTransactionAsync(preview, session) : null,
             PlainSummary: $"将把最近一批安装的修复补丁回退到安装前的真实文件状态（共涉及 {preview.Changed} 个文件），更早独立安装的补丁保持不受影响。"));
     }
 }

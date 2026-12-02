@@ -14,7 +14,7 @@ public partial class App : Application
     static bool IsNeonOffscreenCheck(string arg) => arg is "--capture-neon-exit-probe" or "--capture-neon-motion"
         or "--capture-neon-toggle-repro" or "--capture-neon-workbench" or "--neon-p1-self-test"
         or "--neon-p2-self-test" or "--neon-perf-self-test" or "--neon-session-scan-self-test"
-        or "--neon-recovery-r1-r2-self-test" or "--neon-recovery-r1-r2-cold";
+        or "--neon-recovery-r1-r2-self-test" or "--neon-recovery-r1-r2-cold" or "--neon-core-business-self-test";
 
     async Task ShutdownNeonCheckAsync(int exitCode)
     {
@@ -99,6 +99,14 @@ public partial class App : Application
             {
                 await NeonRecoveryR1R2Checks.RunAsync(e.Args.Last(), e.Args.FirstOrDefault(a => a.StartsWith("--probe-", StringComparison.Ordinal)));
                 Shutdown(0); return;
+            }
+            if(e.Args is ["--neon-core-business-self-test", var coreBusinessReport])
+            {
+                var testWindow=new MainWindow(onlineStartup:false) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
+                testWindow.Show();
+                await testWindow.CheckNeonCoreBusinessAsync(coreBusinessReport);
+                await ShutdownNeonCheckAsync(0);return;
             }
             if(e.Args.Contains("--neon-session-scan-self-test"))
             {

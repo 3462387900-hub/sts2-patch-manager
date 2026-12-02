@@ -1,0 +1,509 @@
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace SpirePatch;
+
+public partial class MainWindow
+{
+    internal async Task CheckNeonCoreBusinessAsync(string output)
+    {
+        output = Path.GetFullPath(output);
+        string parent = Path.Combine(Path.GetDirectoryName(output)!, "core-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(parent);
+        var lines = new List<string>();
+        void Log(string line)
+        {
+            lines.Add(line);
+            File.WriteAllLines(output, lines);
+        }
+        void Check(bool passed, string label)
+        {
+            Log((passed ? "PASS " : "FAIL ") + label);
+            if (!passed) throw new InvalidOperationException(label);
+        }
+
+        try
+        {
+            async Task RunFixtureAsync(string name, Func<string, string, NeonWorkbenchView, Task> run)
+            {
+                string evidence = Path.Combine(parent, name);
+                string root = await SetupNeonIsolatedFixtureAsync(evidence);
+                Log($"INFO {name} game={root} data={NeonDataRoot} pid={Environment.ProcessId}");
+                Check(IsolatedNeonCapture && NeonRecoveryChecked(root), $"{name} 隔离游戏已挂载并通过三类事务恢复检查");
+                await run(root, evidence, neonWorkbenchView!);
+                await SettleToggleWorkAsync();
+            }
+
+            await RunFixtureAsync("snapshot", (root, evidence, view) => CheckCoreSnapshotRestoreAsync(root, evidence, view, Check));
+            await RunFixtureAsync("retirement", (root, evidence, view) => CheckCorePatchRetirementAsync(root, evidence, view, Check));
+            await RunFixtureAsync("patch", (root, evidence, view) => CheckCorePatchBatchAsync(root, evidence, view, Check));
+            await RunFixtureAsync("cleanup", (_, evidence, view) => CheckCoreManagerCleanupAsync(evidence, view, Check));
+        }
+        catch (Exception ex)
+        {
+            Log("INFO " + ex);
+            throw;
+        }
+        finally { CloseModWatch(); }
+    }
+
+    static void CoreBusinessJson(string path, object value) =>
+        File.WriteAllText(path, JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true }));
+
+    static string[] CoreBusinessTree(string root, params string[] trees) =>
+        trees.Where(tree => Directory.Exists(Path.Combine(root, tree))).SelectMany(tree =>
+        {
+            string directory = Path.Combine(root, tree);
+            return new[] { "D " + tree }.Concat(Directory.EnumerateDirectories(directory, "*", SearchOption.AllDirectories)
+                .Select(path => "D " + Path.GetRelativePath(root, path)))
+                .Concat(Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                    .Select(path => $"F {Path.GetRelativePath(root, path)} {Catalog.Hash(path)}"));
+        }).Order(StringComparer.Ordinal).ToArray();
+
+    static string CoreBusinessText(DependencyObject root)
+    {
+        var text = root is TextBlock block ? block.Text : "";
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            text += " " + CoreBusinessText(VisualTreeHelper.GetChild(root, i));
+        return text;
+    }
+
+    static string CoreBusinessAddMod(string root, string id)
+    {
+        string folder = Path.Combine(root, "mods", id);
+        Directory.CreateDirectory(folder);
+        CoreBusinessJson(Path.Combine(folder, id + ".json"), new { id, version = "1.0.0", has_dll = true });
+        string payload = Path.Combine(folder, id + ".dll");
+        File.WriteAllText(payload, "original isolated MOD " + id);
+        return payload;
+    }
+
+    async Task CheckCoreSnapshotRestoreAsync(string root, string evidence, NeonWorkbenchView view, Action<bool, string> check)
+    {
+        string[] Disk() => CoreBusinessTree(root, "mods", ModManager.StorageName);
+        var original = Disk();
+        var initial = ModEnvironmentSnapshots.List(root, NeonDataRoot).Single(entry => entry.Purpose == "初始隔离环境自动保护");
+        string outside = Path.Combine(root, "independent-save.txt");
+        File.WriteAllText(outside, "outside either MOD tree");
+        var outsideHash = Catalog.Hash(outside);
+        string marker = Path.Combine(root, "mods", "current-only.txt");
+        await AwaitFixtureWriteAndWatchAsync(root, () => Task.Run(() =>
+        {
+            File.AppendAllText(Path.Combine(root, "mods", "CznCore", "CznCore.dll"), " modified after snapshot");
+            File.WriteAllText(marker, "current standalone file");
+            string leaf = CoreBusinessAddMod(root, "CoreSnapshotLeaf");
+            ModManager.Apply(ModManager.Preview(root, Path.GetDirectoryName(leaf)!, false));
+        }));
+        var current = Disk();
+        CoreBusinessJson(Path.Combine(evidence, "snapshot-images.json"), new { original, current, outsideHash });
+        check(!current.SequenceEqual(original) && current.Any(row => row.Contains("CoreSnapshotLeaf.dll")),
+            "快照夹具包含多 MOD、已变化停用槽与独立文件");
+
+        async Task Preview(string id)
+        {
+            await SettleToggleWorkAsync(alsoPending: () => modInventoryDirty);
+            if (modInventoryDirty) await RefreshModsAsync();
+            await SettleToggleWorkAsync();
+            await NeonPreviewEnvironmentRestoreAsync(id);
+            await NeonWorkbenchIdleAsync();
+        }
+
+        neonTestBeforePreviewGameCheck = () =>
+        {
+            transactionWriting = true;
+            return Task.CompletedTask;
+        };
+        try
+        {
+            await NeonPreviewEnvironmentRestoreAsync(initial.Id);
+            check(transactionWriting && !view.IsModalOpen && Disk().SequenceEqual(current),
+                "环境恢复预览跨游戏运行查询复检写锁并退出");
+        }
+        finally { neonTestBeforePreviewGameCheck = null; transactionWriting = false; }
+
+        await Preview(initial.Id);
+        string previewText = CoreBusinessText(view.ModalBackdropControl);
+        check(view.IsModalOpen && previewText.Contains("当前移除") && previewText.Contains("确认并恢复此环境"),
+            "环境快照实际预览打开差异与恢复确认");
+        view.ClearToasts();
+        transactionWriting = true;
+        try
+        {
+            await view.ConfirmTransactionModalAsync();
+            check(transactionWriting && Disk().SequenceEqual(current) &&
+                CoreBusinessText(view.ToastRackControl).Contains("环境恢复未执行"),
+                "环境恢复忙锁拒绝确认并显示原因");
+        }
+        finally { transactionWriting = false; }
+
+        var hex = modInventory!.Mods.Single(mod => mod.Id == "HextechRunes");
+        var github = githubModUpdates!;
+        var sources = WorkshopSources();
+        var updates = WorkshopUpdates();
+        sources.RecordBaseline(hex.Id, 3748937859, "6601928374651120001", hex.Version, ModManager.FileSnapshot(hex.Folder));
+        await updates.CheckAsync(hex, 3748937859, sources, force: true);
+        await github.CheckAsync(modInventory.Mods.Single(mod => mod.Id == "BaseLib"), force: true);
+        check(sources.GetBaseline(hex.Id) != null && updates.Cached(hex.Id) != null && github.Cached("BaseLib") != null,
+            "恢复前真实存在 Workshop 版本基线与 Workshop、GitHub 更新缓存");
+
+        var before = ModEnvironmentSnapshots.List(root, NeonDataRoot).Select(entry => entry.Id).ToHashSet();
+        var diff = ModEnvironmentSnapshots.PreviewRestore(root, NeonDataRoot, initial.Id);
+        CoreBusinessJson(Path.Combine(evidence, "snapshot-preview.json"), diff);
+        check(diff.ChangedFiles > 0 && diff.RemovedFiles > 0, "恢复预览记录真实替换与移除计数");
+        await Preview(initial.Id);
+        check(view.IsModalOpen, "恢复确认模态可重新打开");
+        await view.ConfirmTransactionModalAsync();
+        var safety = ModEnvironmentSnapshots.List(root, NeonDataRoot).Single(entry => !before.Contains(entry.Id));
+        CoreBusinessJson(Path.Combine(evidence, "snapshot-protection.json"), safety);
+        check(safety.IsValid && safety.Purpose.Contains("恢复前自动保护") && Disk().SequenceEqual(original) &&
+            Catalog.Hash(outside) == outsideHash,
+            "确认恢复精确还原两棵 MOD 目录、生成保护快照并保留外部文件");
+        check(sources.GetBaseline(hex.Id) == null && updates.Cached(hex.Id) == null && github.Cached("BaseLib") == null,
+            "恢复清除原 Workshop 基线与 Workshop、GitHub 缓存");
+
+        await Preview(safety.Id);
+        check(view.IsModalOpen, $"保护快照通过相同恢复模态生成预览（busy={busy}, dirty={modInventoryDirty}, checked={NeonRecoveryChecked(root)}）");
+        await view.ConfirmTransactionModalAsync();
+        check(Disk().SequenceEqual(current) && Catalog.Hash(outside) == outsideHash,
+            "二次恢复到保护快照精确返回原盘面");
+
+        await Preview(initial.Id);
+        check(view.IsModalOpen, "恢复 Token 反例取得可确认预览");
+        await File.AppendAllTextAsync(marker, " changed after preview");
+        var tampered = Disk();
+        int count = ModEnvironmentSnapshots.List(root, NeonDataRoot).Length;
+        view.ClearToasts();
+        await view.ConfirmTransactionModalAsync();
+        check(Disk().SequenceEqual(tampered) && ModEnvironmentSnapshots.List(root, NeonDataRoot).Length == count &&
+            CoreBusinessText(view.ToastRackControl).Contains("当前 MOD 文件在预览后发生变化"),
+            "恢复 Token 拒绝预览后篡改，盘面和快照数量均未变化");
+    }
+
+    async Task CheckCorePatchRetirementAsync(string root, string evidence, NeonWorkbenchView view, Action<bool, string> check)
+    {
+        const string id = "LargeHealDisplayFix";
+        string auditRoot = Path.Combine(NeonDataRoot, "补丁退役记录");
+        string[] Audits() => Directory.Exists(auditRoot) ? Directory.GetFiles(auditRoot, "*.json") : [];
+        string[] Disk() => CoreBusinessTree(root, "mods", ModManager.StorageName);
+
+        async Task<NeonRelatedPatch> VerifyHealthAsync()
+        {
+            await SettleToggleWorkAsync();
+            await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
+            await NeonWorkbenchIdleAsync();
+            var patch = view.CurrentSnapshot!.AllCatalogPatches.Single(p => p.PatchId == id);
+            check(HasValidLifecycleReport && patch.CanRetire &&
+                patch.LifecycleItem?.Evidence is { ReviewStatus: "approved", Decision: "fixed_upstream" },
+                "真实健康核验匹配隔离盘面上已批准的原 MOD 指纹");
+            return patch;
+        }
+
+        var patch = await VerifyHealthAsync();
+        var before = ModManager.Scan(root, NeonDataRoot).Mods.Single(m => m.Id == id && m.Enabled);
+        var files = ModManager.FileSnapshot(before.Folder);
+        await NeonPreviewRetirePatchAsync(patch);
+        check(view.IsModalOpen && retirePreview is { Enable: false } && Audits().Length == 0,
+            "真实退役预览生成可确认移动计划");
+        CoreBusinessJson(Path.Combine(evidence, "retire-preview.json"), retirePreview!);
+
+        // The move and audit are real. Force only the post-commit scan to fail.
+        neonTestScanOverride = _ => throw new IOException("fixture retirement refresh interrupted");
+        try { await view.ConfirmTransactionModalAsync(); }
+        finally { neonTestScanOverride = null; }
+        var stored = ModManager.Scan(root, NeonDataRoot).Mods.Single(m => m.Id == id && !m.Enabled);
+        string audit = Audits().Single();
+        using (var json = JsonDocument.Parse(File.ReadAllText(audit)))
+        {
+            var item = json.RootElement;
+            check(!Directory.Exists(before.Folder) && files.OrderBy(x => x.Key).SequenceEqual(
+                ModManager.FileSnapshot(stored.Folder).OrderBy(x => x.Key)) &&
+                item.GetProperty("action").GetString() == "mod-disabled-reversible" &&
+                item.GetProperty("gameRoot").GetString() == root &&
+                item.GetProperty("oldDirectory").GetString() == before.Folder &&
+                item.GetProperty("evidence").GetProperty("Sha256").GetString() == patch.LifecycleItem!.Evidence!.Sha256,
+                "真实退役原样移入停用槽并写入含已批准文件哈希的审计");
+        }
+        check(neonLastWriteReceipt is { State: NeonWriteState.Committed, ScanFailed: true } &&
+            lifecycleStatus.Contains("fixture retirement refresh interrupted"),
+            "退役后扫描异常保留落盘事实和清单失败原因");
+        CoreBusinessJson(Path.Combine(evidence, "retire-receipt.json"), neonLastWriteReceipt!);
+
+        await Task.Run(() => ModManager.Apply(ModManager.Preview(root, stored.Folder, true)));
+        patch = await VerifyHealthAsync();
+        await NeonPreviewRetirePatchAsync(patch);
+        check(view.IsModalOpen && retirePreview != null, "指纹反例已生成真实退役预览");
+        var proof = patch.LifecycleItem!.Evidence!;
+        string associated = Path.Combine(root, "mods", proof.TargetModId, proof.RelativePath);
+        await File.AppendAllTextAsync(associated, " modified after retirement preview");
+        await SettleToggleWorkAsync();
+        var tampered = Disk();
+        await view.ConfirmTransactionModalAsync();
+        check(Disk().SequenceEqual(tampered) && Directory.Exists(before.Folder) && Audits().Length == 1 &&
+            neonLastWriteReceipt is { State: NeonWriteState.NotCommitted } rejected &&
+            rejected.Message.Contains("原 MOD 的文件指纹在预览后发生变化"),
+            "按关联 MOD 的 SHA-256 精确拒退，原补丁与退役审计保持不变");
+        CoreBusinessJson(Path.Combine(evidence, "retire-rejected.json"), neonLastWriteReceipt!);
+    }
+
+    static PreparedPackage CoreBusinessPatchPackage(string packageRoot, string originalDll)
+    {
+        const string component = "CoreBatchFixture";
+        Directory.CreateDirectory(packageRoot);
+        using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(
+            "SpirePatch.NeonInstallerFixture.Common.ps1")!)
+        using (var target = File.Create(Path.Combine(packageRoot, "Common.ps1")))
+            resource.CopyTo(target);
+
+        // Common.ps1 is byte-for-byte from the SHA-256-pinned 20261102-v3 release payload.
+        if (Catalog.Hash(Path.Combine(packageRoot, "Common.ps1")) !=
+            "C6FFECC709BD1C0BE0596E2FD7021907A308A3890CAB4C61D38544B16C2DD990")
+            throw new InvalidDataException("隔离样本的原版安装事务脚本指纹不一致。");
+
+        string dllName = component + ".dll";
+        File.WriteAllText(Path.Combine(packageRoot, dllName), "fixture replacement");
+        File.WriteAllText(Path.Combine(packageRoot, "note.txt"), "fixture new documentation");
+        string Hash(string file) => Catalog.Hash(Path.Combine(packageRoot, file));
+        string patched = Hash(dllName);
+        CoreBusinessJson(Path.Combine(packageRoot, "plan.json"), new
+        {
+            version = "20261102.3",
+            components = new[] { new { id = component, required = true, files = new[]
+            {
+                new { name = dllName, source = dllName, isManifest = false, allowMissing = false,
+                      sha256 = patched, allowedExisting = new[] { Catalog.Hash(originalDll), patched } },
+                new { name = "patch-info/note.txt", source = "note.txt", isManifest = false, allowMissing = true,
+                      sha256 = Hash("note.txt"), allowedExisting = new[] { Hash("note.txt") } }
+            } } },
+            dependencies = Array.Empty<object>(),
+            retired = Array.Empty<object>()
+        });
+        var files = Directory.GetFiles(packageRoot).ToDictionary(path => Path.GetFileName(path), Catalog.Hash);
+        CoreBusinessJson(Path.Combine(packageRoot, "checksums.json"), files.Select(pair => new { path = pair.Key, sha256 = pair.Value }));
+        files.Add("checksums.json", Hash("checksums.json"));
+        var package = new PreparedPackage(packageRoot, files);
+        BundleInstaller.VerifyStage(package);
+        return package;
+    }
+
+    async Task CheckCorePatchBatchAsync(string root, string evidence, NeonWorkbenchView view, Action<bool, string> check)
+    {
+        const string id = "CoreBatchFixture";
+        string marker = Path.Combine(root, "mods", "post-write-watch.dll");
+        string demo = Path.Combine(root, "mod_fix_backups", "STS2-AllFixes-20261102-demo");
+        Directory.Move(demo, Path.Combine(NeonDataRoot, "preview-only-demo-journal"));
+        string dll = "";
+        await AwaitFixtureWriteAndWatchAsync(root, () => Task.Run(() => dll = CoreBusinessAddMod(root, id)));
+        string original = Catalog.Hash(dll);
+        string note = Path.Combine(Path.GetDirectoryName(dll)!, "patch-info", "note.txt");
+        preparedPackage = CoreBusinessPatchPackage(Path.Combine(NeonDataRoot, "prepared-core-patch"), dll);
+        var backend = NeonPatchInstaller();
+        var preview = await backend.RunAsync(preparedPackage, root, "Preview");
+        CoreBusinessJson(Path.Combine(evidence, "patch-preview.json"), preview);
+        check(preview.Changed == 2 && preview.Files.Any(file => file.Existed) && preview.Files.Any(file => !file.Existed),
+            "正式 InstallerBridge 预览确认覆盖旧文件与新增文件");
+        var scan = report ?? Catalog.Scan(root);
+        NeonOpenPatchInstallModal(preview, new PatchSelection([id], [id], [], scan), NeonCaptureScanStamp(root));
+        check(view.IsModalOpen && ReferenceEquals(preview, installPreview), "正式 Neon 安装确认模态已绑定真实预览 Token");
+
+        neonTestScanOverride = path =>
+        {
+            var inventory = ModManager.Scan(path, NeonDataRoot);
+            int version = modFileWatcher.ChangeVersion;
+            File.WriteAllText(marker, "native event between scan and publish");
+            if (!SpinWait.SpinUntil(() => modFileWatcher.ChangeVersion != version, TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("Native watcher generation did not advance.");
+            return inventory;
+        };
+        try { await view.ConfirmTransactionModalAsync(); }
+        finally { neonTestScanOverride = null; }
+        var installed = lastInstallResult!;
+        string journal = Path.Combine(installed.Backup, "restore.json");
+        string backupFile;
+        using (var json = JsonDocument.Parse(File.ReadAllText(journal)))
+        {
+            var record = json.RootElement;
+            var backup = record.GetProperty("files").EnumerateArray().Single(file => file.GetProperty("existed").GetBoolean());
+            backupFile = Path.Combine(installed.Backup, backup.GetProperty("backup").GetString()!);
+            check(record.GetProperty("status").GetString() == "installed" &&
+                Catalog.Hash(backupFile) == original && Catalog.Hash(dll) != original && File.Exists(note),
+                "原生安装替换 DLL、写入新文件并生成真实批次备份");
+        }
+        check(neonLastWriteReceipt is { State: NeonWriteState.Committed, ScanFailed: true, RefreshWarning: null },
+            "安装后原生监测世代变化拒收旧扫描，已落盘与待刷新同时报告");
+        CoreBusinessJson(Path.Combine(evidence, "patch-install-receipt.json"), neonLastWriteReceipt!);
+        await SettleToggleWorkAsync();
+
+        neonTestBeforePreviewGameCheck = () =>
+        {
+            transactionWriting = true;
+            return Task.CompletedTask;
+        };
+        try
+        {
+            await NeonPreviewPatchBatchRollbackAsync();
+            check(!view.IsModalOpen && transactionWriting, "回滚预览跨游戏运行查询复检写锁");
+        }
+        finally { neonTestBeforePreviewGameCheck = null; transactionWriting = false; }
+
+        async Task PreviewRollback()
+        {
+            await SettleToggleWorkAsync();
+            await NeonPreviewPatchBatchRollbackAsync();
+            check(view.IsModalOpen && installPreview is { Mode: "RollbackPreview", Changed: 2 },
+                "正式 Neon 回滚预览持有真实批次 Token");
+        }
+
+        async Task RejectTamper(string path, string expected)
+        {
+            await PreviewRollback();
+            byte[] originalBytes = File.ReadAllBytes(path);
+            File.AppendAllText(path, "tampered after rollback preview");
+            await SettleToggleWorkAsync();
+            var tampered = CoreBusinessTree(root, "mods", "mod_fix_backups");
+            await view.ConfirmTransactionModalAsync();
+            check(CoreBusinessTree(root, "mods", "mod_fix_backups").SequenceEqual(tampered) &&
+                neonLastWriteReceipt is { State: NeonWriteState.NotCommitted } denied && denied.Message.Contains(expected),
+                "回滚拒绝预览后篡改并保持全部文件：" + expected);
+            CoreBusinessJson(Path.Combine(evidence, path == dll ? "rollback-game-rejected.json" : "rollback-backup-rejected.json"),
+                neonLastWriteReceipt!);
+            File.WriteAllBytes(path, originalBytes);
+        }
+
+        await RejectTamper(dll, "File changed since installation");
+        await RejectTamper(backupFile, "Original backup checksum failed");
+        await PreviewRollback();
+        CoreBusinessJson(Path.Combine(evidence, "rollback-preview.json"), installPreview!);
+        await view.ConfirmTransactionModalAsync();
+        using var final = JsonDocument.Parse(File.ReadAllText(journal));
+        check(lastInstallResult is { Mode: "Rollback", Changed: 2 } &&
+            final.RootElement.GetProperty("status").GetString() == "rolled-back" &&
+            Catalog.Hash(dll) == original && !File.Exists(note) && Catalog.Hash(backupFile) == original,
+            "真实批次回滚还原旧 DLL、删除新增文件并保留已核验备份");
+        CoreBusinessJson(Path.Combine(evidence, "rollback-receipt.json"), neonLastWriteReceipt!);
+    }
+
+    async Task CheckCoreManagerCleanupAsync(string evidence, NeonWorkbenchView view, Action<bool, string> check)
+    {
+        string app = Path.Combine(NeonDataRoot, "manager-cleanup");
+        string jobs = Path.Combine(app, "数据", "管理器更新");
+        string downloads = Path.Combine(app, "数据", "管理器下载");
+        Directory.CreateDirectory(downloads);
+        var now = DateTime.UtcNow;
+
+        string Job(DateTime date, string status = "complete")
+        {
+            string job = Path.Combine(jobs, Guid.NewGuid().ToString("N"));
+            string backup = Path.Combine(job, "backup", "SpirePatch.dll");
+            string payload = Path.Combine(job, "payload", "SpirePatch.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(payload)!);
+            File.WriteAllText(backup, "fixture old program");
+            File.WriteAllText(payload, "fixture new program");
+            const string version = "0.13.1";
+            CoreBusinessJson(Path.Combine(job, "request.json"), new
+            {
+                Root = app, FromVersion = "0.13.0", ToVersion = version,
+                Files = new[] { new { Path = "SpirePatch.dll", OldHash = Catalog.Hash(backup), NewHash = Catalog.Hash(payload) } }
+            });
+            CoreBusinessJson(Path.Combine(job, "restart-proof.json"), new { version, pid = 42 });
+            string result = Path.Combine(job, "result.json");
+            CoreBusinessJson(result, new { status, job, version });
+            File.WriteAllText(Path.Combine(job, "UpdateWorker.ps1"), "fixture worker");
+            File.WriteAllText(Path.Combine(job, "恢复上一版.cmd"), "fixture launcher");
+            File.SetLastWriteTimeUtc(result, date);
+            return job;
+        }
+
+        string Zip(string version, DateTime date)
+        {
+            string path = Path.Combine(downloads, $"SpirePatch-v{version}-win-x64.zip");
+            File.WriteAllText(path, "isolated artifact");
+            File.SetLastWriteTimeUtc(path, date);
+            return path;
+        }
+
+        string expired = Job(now.AddDays(-6));
+        string latest = Job(now.AddDays(-3));
+        string recent = Job(now.AddHours(-2), "applying");
+        string oldZip = Zip("0.12.1", now.AddDays(-5));
+        string recentZip = Zip("0.12.2", now.AddHours(-2));
+        string preferences = Path.Combine(app, "数据", "user-preferences.json");
+        File.WriteAllText(preferences, "fixture preferences");
+
+        var preview = ManagerUpdateCleanup.Preview(app);
+        CoreBusinessJson(Path.Combine(evidence, "manager-cleanup-preview.json"), preview);
+        check(preview.Items.Select(item => item.Path).ToHashSet().SetEquals([expired, oldZip]),
+            "清理预览精确识别超过 24 小时的历史任务和旧 ZIP");
+
+        bool rejectedOutsideRoot = false;
+        try { await CleanupOldManagerFilesAsync(evidence); }
+        catch (InvalidDataException) { rejectedOutsideRoot = true; }
+        check(rejectedOutsideRoot && !managerCleanupBusy && Directory.Exists(expired),
+            "隔离清理拒绝越出本次数据根的替代目录");
+
+        await SettleToggleWorkAsync();
+        await CleanupOldManagerFilesAsync(app);
+        check(view.IsModalOpen && CoreBusinessText(view.ModalBackdropControl).Contains("清理旧版本"),
+            "Neon 工具清理打开实际确认模态");
+        managerCleanupBusy = true;
+        try
+        {
+            await view.ConfirmTransactionModalAsync();
+            check(managerCleanupBusy && Directory.Exists(expired) && File.Exists(oldZip) &&
+                CoreBusinessText(view.ToastRackControl).Contains("旧版本清理未执行"),
+                "确认模态打开后的并发清理守卫保留原所有者与文件");
+        }
+        finally { managerCleanupBusy = false; }
+
+        await CleanupOldManagerFilesAsync(app);
+        check(view.IsModalOpen, "清理可重新生成确认模态");
+        await view.ConfirmTransactionModalAsync();
+        check(!Directory.Exists(expired) && !File.Exists(oldZip) && Directory.Exists(latest) &&
+            Directory.Exists(recent) && File.Exists(recentZip) && File.Exists(preferences),
+            "确认真实删除旧任务和旧包，保留最近回滚、24 小时内任务及设置");
+
+        // Use a fresh manager directory so the age exemption and the latest successful rollback
+        // are two distinct, positively checked jobs in the startup scenario.
+        app = Path.Combine(NeonDataRoot, "manager-startup");
+        jobs = Path.Combine(app, "数据", "管理器更新");
+        downloads = Path.Combine(app, "数据", "管理器下载");
+        Directory.CreateDirectory(downloads);
+        string startupLatest = Job(now.AddMinutes(-10));
+        string startupRecent = Job(now.AddHours(-2));
+        string staleAtLaunch = Job(now.AddDays(-8));
+        string launchZip = Zip("0.12.3", now.AddDays(-7));
+        view.ClearToasts();
+        managerCleanupBusy = true;
+        try
+        {
+            var startup = CleanupOnNormalLaunchAsync(app);
+            await Task.Delay(1700);
+            check(!startup.IsCompleted && managerCleanupBusy && Directory.Exists(staleAtLaunch) && File.Exists(launchZip),
+                "启动清理让路且不会清除他人持有的清理状态");
+            transactionWriting = true;
+            managerCleanupBusy = false;
+            await Task.Delay(600);
+            check(!startup.IsCompleted && transactionWriting && Directory.Exists(staleAtLaunch),
+                "启动清理在管理器清理锁释放后仍让路给文件事务");
+            transactionWriting = false;
+            await startup.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally { managerCleanupBusy = false; transactionWriting = false; }
+        await NeonWorkbenchIdleAsync();
+        check(!Directory.Exists(staleAtLaunch) && !File.Exists(launchZip) && Directory.Exists(startupLatest) &&
+            Directory.Exists(startupRecent) && !managerCleanupBusy &&
+            view.CurrentSnapshot?.ManagerUpdate?.CleanupStatus == managerCleanupStatus &&
+            managerCleanupStatus.StartsWith("自动清理了 2 项") &&
+            !CoreBusinessText(view.ToastRackControl).Contains("自动清理了"),
+            "启动清理真实落盘且无 Toast 刷新 Neon 最新状态");
+        CoreBusinessJson(Path.Combine(evidence, "manager-cleanup-finish.json"), new
+        {
+            latest, recent, recentZip, preferences, startupLatest, startupRecent, managerCleanupStatus,
+            projectedStatus = view.CurrentSnapshot?.ManagerUpdate?.CleanupStatus
+        });
+    }
+}
