@@ -2,7 +2,11 @@
 namespace SpirePatch;
 internal static class IntegrationChecks
 {
- public static async Task WorkspaceAsync(string output){
+ public static async Task WorkspaceAsync(string output,string? suppliedBundle=null){
+  if(suppliedBundle!=null){
+   await WorkspaceChecks.RunAsync(Path.GetFullPath(suppliedBundle),output);
+   return;
+  }
   string home=Path.Combine(Path.GetDirectoryName(output)!,"工作台集成-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(home);
   using var source=new OnlineSource();using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));
   string zip=Path.Combine(home,BundleInstaller.SupportedBundle.FileName);
