@@ -77,7 +77,11 @@ internal static class CoopActionChecks
   var enablePeer=JsonSerializer.SerializeToElement(peerNode);var restore=await CoopAlignment.PrepareAsync(backend,null,root,enablePeer,[second]);
   Check(restore.Install==null&&restore.Moves.Single().Plan.Enable,"known disabled fix restores without download");
   outcome=await CoopAlignment.ApplyAsync(backend,null,restore);Check(outcome.Success&&ModManager.Scan(root).Mods.Single(m=>m.Id==second).Enabled,"one-click restore retains original location");
-  var undo=await backend.RunAsync(package,root,"RollbackPreview");Check(undo.Files.All(f=>f.Relative.StartsWith("mods\\"+first+"\\")),"existing installer rollback targets the coop installation batch");await backend.RunAsync(package,root,"Rollback",undo.Token);
+  var undo=await backend.RunAsync(package,root,"RollbackPreview");
+  var installedFiles=plan.Install!.Files.Select(f=>f.Relative).ToHashSet(StringComparer.OrdinalIgnoreCase);
+  Check(installedFiles.Count>0&&undo.Files.Length==installedFiles.Count&&installedFiles.SetEquals(undo.Files.Select(f=>f.Relative)),
+   "existing installer rollback targets the coop installation batch");
+  await backend.RunAsync(package,root,"Rollback",undo.Token);
   Check(!ModManager.Scan(root).Mods.Any(m=>m.Id==first&&m.Enabled),"coop-installed missing patch can be rolled back");
   var partialPlan=await CoopAlignment.PrepareAsync(backend,package,root,peer,[first,second]);
   string lockedFile=Path.Combine(ModManager.Scan(root).Mods.Single(m=>m.Id==second).Folder,second+".dll");
