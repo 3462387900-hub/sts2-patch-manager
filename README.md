@@ -2,13 +2,13 @@
 
 **面向《杀戮尖塔 2》（Slay the Spire 2）的第三方 Windows MOD 管理器与兼容性修复工作台。**
 
-使用 **C# · .NET 9 · WPF** 构建，帮助玩家集中管理本地 MOD、获取与更新 MOD、检查依赖关系，以及独立维护已审核的修复补丁。ATLAS 为原生 WPF 界面，不依赖 WebView2。
+使用 **C# · .NET 9 · WPF** 构建，帮助玩家集中管理本地 MOD、获取与更新 MOD、检查依赖关系，以及独立维护已审核的修复补丁。Neon 是唯一界面，使用原生 WPF。
 
 > 本项目并非 Mega Crit、Valve / Steam 或尖塔补给站的官方产品；不提供《杀戮尖塔 2》游戏本体，不随程序分发第三方 MOD。
 
-**[下载稳定版](https://github.com/3462387900-hub/sts2-patch-manager/releases/latest)** · **[下载 ATLAS 测试版](https://github.com/3462387900-hub/sts2-patch-manager/releases/tag/v0.14.7-beta.1)** · [所有版本与发布说明](https://github.com/3462387900-hub/sts2-patch-manager/releases) · [补丁数据仓库](https://github.com/3462387900-hub/sts2-patches)
+**[下载稳定版](https://github.com/3462387900-hub/sts2-patch-manager/releases/latest)** · [所有版本与发布说明](https://github.com/3462387900-hub/sts2-patch-manager/releases) · [补丁数据仓库](https://github.com/3462387900-hub/sts2-patches)
 
-> **源码分支说明：** 默认 `main` 当前对应稳定版；ATLAS 原生 WPF 正在 [PR39](https://github.com/3462387900-hub/sts2-patch-manager/pull/39) 开发分支中，已独立发布可下载的 Beta 测试包。下表同时列出稳定版功能和已进入 Beta 的功能；尚未合并至 `main` 的 ATLAS 源码见测试分支。
+本分支准备 Neon 预发布版本。已公开的版本以 GitHub Releases 为准。
 
 ## 已实现的功能
 
@@ -29,18 +29,16 @@
 
 ### 界面
 
-- **ATLAS 原生工作台（Beta）**：总览、模组库、修复中心、更新中心、下载中心、设置。
-- **经典 / 新版 WPF 工作台**：保留原有详细功能入口，便于逐项比较及回退。
+- **Neon**：总览、模组库、修复中心、更新中心、下载中心和设置。
 - 大量 MOD 时采用 **DataGrid 行虚拟化**、卡片分页、搜索防抖与窗口自适应布局；实际性能仍取决于设备及 MOD 数量。
 
 ## 下载与使用
 
-1. 从上方 **Releases** 下载 Windows ZIP，解压到独立、可写的文件夹。不要只复制 exe，也不要覆盖已有 `数据` 文件夹。
-2. 运行 **`SpirePatch.exe`**，部分便携发布包还包含中文入口 **`00-启动尖塔修补站.exe`**。
-3. 首次启动后确认检测到的《杀戮尖塔 2》目录；如不正确，手动选择包含 `SlayTheSpire2.exe` 的文件夹。
-4. 在模组库查看已安装 MOD；在修复中心检查已收录补丁；下载或更新前先看预览和依赖提示。
-
-**想体验新版 ATLAS：** 在「检查更新」中选择「测试版 Beta」并主动检查，或直接下载 [v0.14.6 Beta 1](https://github.com/3462387900-hub/sts2-patch-manager/releases/tag/v0.14.7-beta.1)。该版本是**预发布测试版**，不会通过稳定版更新通道自动推送。测试前请备份 MOD 和管理器数据。
+1. 从 GitHub Releases 下载已发布的 Windows ZIP，核对校验信息并完整解压到独立、可写的目录。
+2. 在 Neon 发布包中可双击同目录的 **00-启动尖塔修补站.lnk**。各版本均可运行 **SpirePatch.exe**。
+3. 首次启动后核对游戏位置。如需手动绑定，选择包含 SlayTheSpire2.exe 的文件夹。
+4. 升级前先退出游戏和修补站，备份程序、数据目录和游戏侧的 MOD、停用区、补丁备份及快照。在「检查更新」中可选择稳定版或测试版通道。程序按清单替换受管文件，原有数据和游戏文件保留在原位置。
+5. 原地回退至 v0.14.3 时，先退出程序，按新版清单移走新版受管程序文件，再放回完整旧版程序并保留原安装目录中的数据目录。启动旧版后复核绑定、MOD 和快照。完整步骤见 [本版发布说明](releases/v0.14.8-beta.1.md)。
 
 ## 文件安全与使用边界
 
@@ -60,9 +58,9 @@ SpirePatch.csproj          # WPF/.NET 9 项目文件
 App.xaml / App.xaml.cs     # 应用入口
 src/
   UI/
-    Atlas/                 # 仅 ATLAS Beta / PR39 分支包含
-    Shell/                 # 导航、主题、主窗口
-    Mods/ Patches/ Online/ # MOD、修复与在线页面
+    Neon/                  # Neon 主窗口、页面与控件
+    Shared/                # 共享界面资源
+    Shell/                 # 主题与应用外壳支持
   Domain/
     Mods/ Patches/         # MOD 与补丁业务规则
     Environment/ Coop/     # 环境扫描、联机差异

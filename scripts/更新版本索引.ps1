@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory=$true)][string]$Tag,
     [ValidateSet('Stable','Beta')][string]$Channel='Stable',
     [string]$GitHubCli='gh'

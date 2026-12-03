@@ -94,23 +94,5 @@ $residual = @(Get-Process -Name SpirePatch -ErrorAction SilentlyContinue).Count
 if ($residual -ne 0) { throw "验证结束后仍有 $residual 个 SpirePatch 进程。" }
 Write-Output 'PASS appFolder has no startup-error.txt; residual SpirePatch=0'
 if ($BuildOnly) { Write-Output ('构建与检查完成，未生成发布包：' + $runRoot); return }
-Copy-Item -LiteralPath (Join-Path $sourceRoot 'README.md') -Destination (Join-Path $appFolder '使用说明.md')
-Copy-Item -LiteralPath (Join-Path $sourceRoot 'docs/发布指南.md') -Destination (Join-Path $appFolder '发布指南.md')
-Copy-Item -LiteralPath (Join-Path $sourceRoot 'docs/补丁发布指南.md') -Destination (Join-Path $appFolder '补丁发布指南.md')
-Copy-Item -LiteralPath (Join-Path $sourceRoot 'THIRD-PARTY-NOTICES.md') -Destination $appFolder
-Copy-Item -LiteralPath (Join-Path $sourceRoot '鸣谢与来源.md') -Destination $appFolder
-$thirdParty = Join-Path $appFolder 'third_party'
-New-Item -ItemType Directory -Path $thirdParty -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $sourceRoot 'third_party/WorkshopAndroidDownloader-LICENSE.txt') -Destination $thirdParty
-Copy-Item -LiteralPath (Join-Path $sourceRoot 'third_party/SharpCompress-LICENSE.txt') -Destination $thirdParty
-$notes = Join-Path $sourceRoot ('releases/v' + $version + '.md')
-if (!(Test-Path -LiteralPath $notes)) { throw '缺少本版本发布说明。' }
-Copy-Item -LiteralPath $notes -Destination (Join-Path $appFolder '本版更新内容.md')
-& (Join-Path $PSScriptRoot '验证发布声明.ps1') -Directory $appFolder -SourceRoot $sourceRoot
-& (Join-Path $PSScriptRoot '生成程序清单.ps1') -Directory $appFolder
-$archive = Join-Path $runRoot ('SpirePatch-v' + $version + '-win-x64.zip')
-& (Join-Path $PSScriptRoot '创建干净发布包.ps1') -ApplicationDirectory $appFolder -ArchivePath $archive -Version $version
-& (Join-Path $PSScriptRoot '验证发布声明.ps1') -Directory $appFolder -SourceRoot $sourceRoot -ArchivePath $archive
-$checksum = [ordered]@{ version=$version; file_name=[IO.Path]::GetFileName($archive); bytes=(Get-Item -LiteralPath $archive).Length; sha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash }
-$checksum | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runRoot '校验信息.json') -Encoding utf8
+& (Join-Path $PSScriptRoot '完成玩家发布包.ps1') -ApplicationDirectory $appFolder -OutputDirectory $runRoot -InformationalVersion $InformationalVersion
 Write-Output ('发布文件位于：' + $runRoot)

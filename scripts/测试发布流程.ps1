@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 5.1
 $ErrorActionPreference='Stop'
 $repositoryRoot=Split-Path -Parent $PSScriptRoot
 $tempRoot=Join-Path ([IO.Path]::GetTempPath()) ('spirepatch-release-tests-'+[guid]::NewGuid().ToString('N'))
@@ -123,33 +123,55 @@ try{
     }
     Write-Output 'PASS 两个通道均拒绝错误 Release 类型，失败时不会覆盖已有索引。'
 
-    $package=Join-Path $tempRoot 'package'
-    foreach($relativePath in @(
-        '鸣谢与来源.md',
-        'THIRD-PARTY-NOTICES.md',
-        'third_party/WorkshopAndroidDownloader-LICENSE.txt',
-        'third_party/SharpCompress-LICENSE.txt'
-    )){
-        $destination=Join-Path $package $relativePath
-        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $repositoryRoot $relativePath) -Destination $destination
+    $version=$projectVersion
+    if (!(Test-Path -LiteralPath (Join-Path $repositoryRoot "releases/v$version.md") -PathType Leaf)) {
+        $notes=Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'releases') -Filter "v$version-beta.*.md" -File | Select-Object -First 1
+        if (!$notes) { throw "缺少 $projectVersion 的发布说明。" }
+        $version=$notes.BaseName.Substring(1)
     }
+    $packageName="尖塔修补站-v$projectVersion"
+    $package=Join-Path $tempRoot $packageName
+    New-Item -ItemType Directory -Path $package | Out-Null
+    [IO.File]::WriteAllText((Join-Path $package 'SpirePatch.exe'),'packaging fixture')
+    & (Join-Path $PSScriptRoot '整理玩家发布目录.ps1') -ApplicationDirectory $package -InformationalVersion $version
     $validator=Join-Path $PSScriptRoot '验证发布声明.ps1'
-    & $validator -Directory $package -SourceRoot $repositoryRoot
+    $validation=@{Directory=$package;SourceRoot=$repositoryRoot;InformationalVersion=$version}
+    & $validator @validation
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archivePath=Join-Path $tempRoot 'release-fixture.zip'
-    [IO.Compression.ZipFile]::CreateFromDirectory(
-        $package,$archivePath,[IO.Compression.CompressionLevel]::Optimal,$true
-    )
-    & $validator -Directory $package -SourceRoot $repositoryRoot -ArchivePath $archivePath
+    $zip=[IO.Compression.ZipFile]::Open($archivePath,[IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in Get-ChildItem -LiteralPath $package -File -Recurse) {
+            $relative=$file.FullName.Substring($package.Length+1).Replace('\','/')
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$file.FullName,($packageName+'/'+$relative))
+        }
+    }
+    finally { $zip.Dispose() }
+    & $validator @validation -ArchivePath $archivePath
+
+    foreach ($name in '使用说明.md','00-启动尖塔修补站.exe','startup-error.txt') {
+        $bad=Join-Path $package $name
+        [IO.File]::WriteAllText($bad,'must be rejected')
+        $rejected=$false
+        try { & $validator @validation } catch { $rejected=$true }
+        finally { [IO.File]::Delete($bad) }
+        if (!$rejected) { throw "发布目录接受了禁止的根目录文件：$name" }
+    }
+    $zip=[IO.Compression.ZipFile]::Open($archivePath,[IO.Compression.ZipArchiveMode]::Update)
+    try { [void]$zip.CreateEntry("$packageName/发布指南.md") }
+    finally { $zip.Dispose() }
+    $rejected=$false
+    try { & $validator @validation -ArchivePath $archivePath } catch { $rejected=$true }
+    if (!$rejected) { throw 'ZIP 接受了散落在根目录的说明。' }
+    Write-Output 'PASS 目录和 ZIP 拒绝旧发布布局。'
 
     $missingLicense=Join-Path $package 'third_party/WorkshopAndroidDownloader-LICENSE.txt'
     $missingBackup=Join-Path $tempRoot 'WorkshopAndroidDownloader-LICENSE.backup'
     Move-Item -LiteralPath $missingLicense -Destination $missingBackup
     $rejected=$false
-    try{& $validator -Directory $package -SourceRoot $repositoryRoot}catch{$rejected=$true}
+    try{& $validator @validation}catch{$rejected=$true}
     finally{Move-Item -LiteralPath $missingBackup -Destination $missingLicense}
     if(!$rejected){throw '打包完整性检查没有识别缺失的第三方许可证。'}
 
@@ -158,7 +180,7 @@ try{
     Copy-Item -LiteralPath $licensePath -Destination $licenseBackup
     Set-Content -LiteralPath $licensePath -Value 'intentionally tampered' -NoNewline
     $rejected=$false
-    try{& $validator -Directory $package -SourceRoot $repositoryRoot}catch{$rejected=$true}
+    try{& $validator @validation}catch{$rejected=$true}
     finally{Copy-Item -LiteralPath $licenseBackup -Destination $licensePath -Force}
     if(!$rejected){throw '打包完整性检查没有识别内容被篡改的许可证。'}
     Write-Output 'PASS 声明/许可证校验能识别缺失或内容被篡改的文件。'

@@ -1,4 +1,4 @@
-param()
+﻿param()
 $ErrorActionPreference='Stop'
 $work=Join-Path ([IO.Path]::GetTempPath()) ('spirepatch-release-fixture-'+[Guid]::NewGuid().ToString('N'))
 $app=Join-Path $work 'app'

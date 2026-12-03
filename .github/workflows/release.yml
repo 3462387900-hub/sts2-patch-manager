@@ -135,6 +135,17 @@ jobs:
           Write-Host "Prerelease: $isBeta"
           Write-Host "Release notes: $notesPath"
 
+      - name: Parse packaging scripts in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          foreach ($script in Get-ChildItem -LiteralPath ./scripts -Filter '*.ps1' -File | Where-Object Name -ne '发布补丁源.ps1') {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count) { throw ($errors | Out-String) }
+            Write-Output ("PASS Windows PowerShell 5.1 syntax: " + $script.Name)
+          }
+
       - name: Build and run isolated checks
         shell: pwsh
         env:
@@ -148,7 +159,7 @@ jobs:
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          RELEASE_NOTES: ${{ steps.meta.outputs.notes_path }}
+          RELEASE_INFORMATIONAL_VERSION: ${{ steps.meta.outputs.informational_version }}
           ASSET_NAME: ${{ steps.meta.outputs.asset_name }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -166,35 +177,9 @@ jobs:
             throw 'Build output is missing SpirePatch.exe.'
           }
 
-          Copy-Item README.md (Join-Path $app '使用说明.md')
-          Copy-Item -LiteralPath 'docs/发布指南.md' -Destination (Join-Path $app '发布指南.md')
-          Copy-Item -LiteralPath 'docs/补丁发布指南.md' -Destination (Join-Path $app '补丁发布指南.md')
-          Copy-Item -LiteralPath $env:RELEASE_NOTES -Destination (Join-Path $app '本版更新内容.md')
-          Copy-Item -LiteralPath '鸣谢与来源.md' -Destination (Join-Path $app '鸣谢与来源.md')
-          Copy-Item -LiteralPath 'THIRD-PARTY-NOTICES.md' -Destination (Join-Path $app 'THIRD-PARTY-NOTICES.md')
-
-          $thirdParty = Join-Path $app 'third_party'
-          New-Item -ItemType Directory -Path $thirdParty -Force | Out-Null
-          Copy-Item -LiteralPath 'third_party/WorkshopAndroidDownloader-LICENSE.txt' -Destination (Join-Path $thirdParty 'WorkshopAndroidDownloader-LICENSE.txt')
-          Copy-Item -LiteralPath 'third_party/SharpCompress-LICENSE.txt' -Destination (Join-Path $thirdParty 'SharpCompress-LICENSE.txt')
-
-          ./scripts/验证发布声明.ps1 -Directory $app -SourceRoot (Get-Location).Path
-          ./scripts/生成程序清单.ps1 -Directory $app
-
           $dir = Join-Path (Get-Location) 'release-output'
-          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          ./scripts/完成玩家发布包.ps1 -ApplicationDirectory $app -OutputDirectory $dir -InformationalVersion $env:RELEASE_INFORMATIONAL_VERSION
           $archive = Join-Path $dir $env:ASSET_NAME
-          ./scripts/创建干净发布包.ps1 -ApplicationDirectory $app -ArchivePath $archive -Version $version
-          ./scripts/验证发布声明.ps1 -Directory $app -SourceRoot (Get-Location).Path -ArchivePath $archive
-
-          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          $info = [ordered]@{
-            version = $version
-            file_name = [IO.Path]::GetFileName($archive)
-            bytes = (Get-Item $archive).Length
-            sha256 = $digest
-          }
-          $info | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir '校验信息.json') -Encoding utf8
 
           if ((Get-Item $archive).Length -lt 1000000) {
             throw 'Release archive unexpectedly small.'
