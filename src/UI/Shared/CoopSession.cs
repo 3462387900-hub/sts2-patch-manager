@@ -12,7 +12,7 @@ public partial class MainWindow
  string coopStatus="";
  CoopAlignmentWorkflowService? coopWorkflow;
  CoopAlignmentWorkflowService CoopWorkflow=>coopWorkflow??=new CoopAlignmentWorkflowService(installer,
-  new DomainCoopAlignmentWorkflowBackend(()=>UiThemes.IsNeon?NeonDataRoot:null));
+  new DomainCoopAlignmentWorkflowBackend(()=>NeonDataRoot));
 
  CoopAlignmentWorkflowContext CurrentCoopContext()
  {
@@ -24,31 +24,24 @@ public partial class MainWindow
  {
   if(demo)return;
   if(selectedInstallRoot==null)throw new InvalidOperationException("请先选择游戏目录。");
-  if(UiThemes.IsNeon&&(!NeonRecoveryChecked(selectedInstallRoot)||NeonSnapshotRecoveryBlocked(selectedInstallRoot)))
+  if((!NeonRecoveryChecked(selectedInstallRoot)||NeonSnapshotRecoveryBlocked(selectedInstallRoot)))
    throw new InvalidOperationException("当前目录的 MOD 环境恢复尚未完成，请先刷新扫描。");
   // Invalidate the old snapshot before IO: failures must never reuse a previous success.
-  report=null;states=[];ClearSelection();installPreview=null;lastInstallResult=null;modInventory=null;
+  report=null;states=[];installPreview=null;lastInstallResult=null;modInventory=null;
  }
 
- NeonScanStamp? CaptureNeonCoopStamp()=>UiThemes.IsNeon&&!demo&&selectedInstallRoot is string root
+ NeonScanStamp? CaptureNeonCoopStamp()=>!demo&&selectedInstallRoot is string root
   ?NeonCaptureScanStamp(root):null;
 
  void ApplyCoopFreshReport(CoopWorkflowFreshReport fresh,NeonScanStamp? stamp=null)
  {
   if(demo||fresh.Report is null||fresh.Inventory is null)return;
-  if(UiThemes.IsNeon)
+  if(!stamp.HasValue){NeonRejectStaleScan();throw new InvalidOperationException("联机扫描缺少目录世代。");}
+  if(!NeonTryPublishInventory(stamp.Value,fresh.Inventory,()=>
   {
-   if(!stamp.HasValue){NeonRejectStaleScan();throw new InvalidOperationException("联机扫描缺少目录世代。");}
-   if(!NeonTryPublishInventory(stamp.Value,fresh.Inventory,()=>
-   {
-    report=fresh.Report;states=fresh.Report.Patches;
-    scannedCatalog=fresh.Definitions??Catalog.Bundled;
-   }))throw new InvalidOperationException("联机扫描期间目录或文件监测世代已变化。");
-   return;
-  }
-  report=fresh.Report;states=report.Patches;
-  scannedCatalog=fresh.Definitions??Catalog.Bundled;
-  modInventory=fresh.Inventory;
+   report=fresh.Report;states=fresh.Report.Patches;
+   scannedCatalog=fresh.Definitions??Catalog.Bundled;
+  }))throw new InvalidOperationException("联机扫描期间目录或文件监测世代已变化。");
  }
 
  void ApplyCoopComparison(CoopWorkflowComparison comparison,NeonScanStamp? stamp=null)

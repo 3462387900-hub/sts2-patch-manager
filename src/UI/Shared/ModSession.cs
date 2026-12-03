@@ -6,25 +6,19 @@ public partial class MainWindow
 {
  ModInventory? modInventory;
  string? orphanPatchNotice;
- ModInventoryRefreshWorkflowService? modInventoryRefresh;
- ModInventoryRefreshWorkflowService ModInventoryRefresh=>
-  modInventoryRefresh??=new ModInventoryRefreshWorkflowService(NeonDataRoot);
  ModToggleWorkflowService? modToggleWorkflow;
  ModToggleWorkflowService ModToggleWorkflow=>
   modToggleWorkflow??=new ModToggleWorkflowService();
  ModDependencyDiagnosticsService? modDependencyDiagnostics;
  ModDependencyDiagnosticsService ModDependencyDiagnostics=>
   modDependencyDiagnostics??=new ModDependencyDiagnosticsService();
- bool modInventoryRefreshRunning;
- string? activeModInventoryRefreshRoot,pendingModInventoryRefreshRoot;
- ModTogglePlan? modTogglePreview;
+ bool modInventoryRefreshRunning => activeNeonRequest != null;
  LocalZipUiWorkflowSession? localZipSession;
  string? localZipSessionRoot;
  CancellationTokenSource? localZipOperationCancellation;
  string? localZipRecoveryNotice;
  bool localZipRecoveryBlocked;
  string modStatus="读取模组清单，管理本地模组的启用和停用。";
- string? selectedModDetailFolder;
  ModSourceCheckWorkflowService? modSourceCheckWorkflow;
  string? modSourceCheckRoot;
  ModSourceCheckWorkflowService ModSourceChecks()
@@ -68,7 +62,6 @@ public partial class MainWindow
  void DiscardLocalZipPreview()
  {
   localZipSession?.DiscardPreview();
-  if(!UiThemes.IsNeon)ResetLegacyLocalZipControls();
  }
  void InvalidateLocalZipCaches(string root)
  {
@@ -130,8 +123,8 @@ public partial class MainWindow
    InvalidateLifecycle("本地 ZIP MOD 已完成安装或安全恢复，现有修复补丁健康结果需要重新检查。");
   if(plan.RefreshInventory)
   {
-   report=null;states=[];ClearCoop();ClearSelection();
-   installPreview=null;lastInstallResult=null;modTogglePreview=null;
+   report=null;states=[];ClearCoop();
+   installPreview=null;lastInstallResult=null;
    modInventoryDirty=true;
   }
  }

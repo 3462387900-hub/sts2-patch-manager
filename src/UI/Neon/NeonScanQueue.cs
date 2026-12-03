@@ -70,7 +70,7 @@ public partial class MainWindow
     void NeonSchedulePendingRescan()
     {
         if (pendingNeonRequest == null || busy || transactionWriting || activeNeonRequest != null || neonDrainPosted ||
-            !UiThemes.IsNeon || neonWindowClosing || Dispatcher.HasShutdownStarted ||
+            neonWindowClosing || Dispatcher.HasShutdownStarted ||
             NeonRescanHeld) return;
         neonDrainPosted = true;
         _ = Dispatcher.BeginInvoke(new Action(() =>
@@ -96,7 +96,7 @@ public partial class MainWindow
     {
         if (inventory.Issues.Count != 0) return default;
         string root = stamp.Root, dataRoot = NeonDataRoot;
-        bool Current() => !neonWindowClosing && UiThemes.IsNeon && NeonScanStampCurrent(stamp);
+        bool Current() => !neonWindowClosing && NeonScanStampCurrent(stamp);
         OrphanPatchCandidate[] candidates;
         try
         {
@@ -168,14 +168,14 @@ public partial class MainWindow
         githubDiscovery?.ClearCache();
         modSourceCheckWorkflow?.InvalidateAll();
         InvalidateNeonRecoveryCache();
-        report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null;
-        modTogglePreview = null; lastInstallResult = null;
+        report = null; states = []; ClearCoop(); installPreview = null;
+        lastInstallResult = null;
         InvalidateLifecycle("目标 MOD 已移除，相关修复补丁状态已变化，请重新扫描补丁健康。");
     }
 
     async Task DrainNeonWorkAsync(NeonScanRequest? manualRequest = null)
     {
-        if (busy || transactionWriting || activeNeonRequest != null || !UiThemes.IsNeon || neonWindowClosing ||
+        if (busy || transactionWriting || activeNeonRequest != null || neonWindowClosing ||
             (manualRequest == null && NeonRescanHeld)) return;
         var request = manualRequest ?? pendingNeonRequest;
         if (request == null) return;

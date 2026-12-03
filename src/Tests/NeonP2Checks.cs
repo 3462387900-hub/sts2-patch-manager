@@ -24,26 +24,6 @@ public partial class MainWindow
         }
         try
         {
-            string theme = Path.Combine(parent, "theme");
-            Check(UiThemes.Load(theme) == UiThemes.Neon, "P2-05 first launch Neon");
-            foreach (string choice in new[] { UiThemes.Workspace, UiThemes.Neon })
-            {
-                UiThemes.Save(theme, choice);
-                Check(UiThemes.Load(theme) == choice, "P2-05 persisted " + choice);
-            }
-            File.WriteAllText(UiThemes.SettingsPath(theme), "{");
-            Check(UiThemes.Load(theme) == UiThemes.Neon, "P2-05 corrupt preference fallback");
-            foreach (var pref in new[] { new UiThemePreference(1, "atlas-native"), new(1, "unknown"), new(2, UiThemes.Workspace), new(1, "classic") })
-            {
-                File.WriteAllText(UiThemes.SettingsPath(theme), JsonSerializer.Serialize(pref));
-                Check(UiThemes.Load(theme) == UiThemes.Neon, $"P2-05 fallback {pref.Schema}/{pref.Theme}");
-            }
-            string themeFile = UiThemes.SettingsPath(theme);
-            string classicHash = Catalog.Hash(themeFile);
-            bool classicRejected = false;
-            try { UiThemes.Save(theme, "classic"); }
-            catch (ArgumentOutOfRangeException) { classicRejected = true; }
-            Check(classicRejected && Catalog.Hash(themeFile) == classicHash, "P2-05 rejects saving classic and preserves the old preference");
             string root = await SetupNeonIsolatedFixtureAsync(parent);
             var view = neonWorkbenchView!;
             neonTestHoldRescan = true;
@@ -158,13 +138,9 @@ public partial class MainWindow
             await Settle();
 
             NeonSetRecoveryFailure(root, NeonUpdateRecoveryKind, NeonUpdateLogDirectory, "P2 injected recovery gate");
-            ChangeUiTheme(UiThemes.Workspace);
-            Check(UiThemes.IsNeon, "P2-05 P1 recovery gate preserved");
+            Check(!NeonCanWrite(root), "P2-05 pending recovery refuses writes");
             await NeonRecoverTransactionsAsync(root);
-            ChangeUiTheme(UiThemes.Workspace);
-            Check(UiThemes.IsWorkspace, "P2-05 Neon to Workspace");
-            ChangeUiTheme(UiThemes.Neon);
-            Check(UiThemes.IsNeon, "P2-05 Workspace to Neon");
+            Check(NeonCanWrite(root), "P2-05 successful recovery restores write access");
             await Settle();
 
             // Verify real root-switch and window-closing hooks on an uncommitted new-install preview.

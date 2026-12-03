@@ -45,7 +45,7 @@ public partial class MainWindow
     internal NeonWriteReceipt? neonLastWriteReceipt;
 
     bool NeonPreviewRootCurrent(string root, long epoch) =>
-        !neonWindowClosing && UiThemes.IsNeon && NeonRootMatches(root) &&
+        !neonWindowClosing && NeonRootMatches(root) &&
         epoch == Volatile.Read(ref neonRootEpoch);
 
     NeonPreviewSession NeonCreatePreviewSession(Action cleanup) => new(cleanup, error =>
@@ -116,8 +116,8 @@ public partial class MainWindow
 
         try
         {
-            report = null; states = []; ClearCoop(); ClearSelection();
-            installPreview = null; lastInstallResult = null; modTogglePreview = null; demo = false;
+            report = null; states = []; ClearCoop();
+            installPreview = null; lastInstallResult = null; demo = false;
             suppressNeonHealthInvalidationRefresh = true;
             try { InvalidateLifecycle(healthReason); }
             finally { suppressNeonHealthInvalidationRefresh = false; }

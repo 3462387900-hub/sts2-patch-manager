@@ -27,9 +27,11 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e){if(managerHeld)managerInstance?.ReleaseMutex();managerInstance?.Dispose();base.OnExit(e);}
     protected override async void OnStartup(StartupEventArgs e)
     {
+        GameRootIoScope.CoordinateProcess = true;
         base.OnStartup(e);
         try
         {
+            if(e.Args is ["--maintenance-check", var maintenanceZip, var maintenanceFixture, var maintenanceReport]){await MaintenanceChecks.RunAsync(maintenanceZip,maintenanceFixture,maintenanceReport);Shutdown(0);return;}
             if(e.Args.Contains("--integration-check")){await IntegrationChecks.RunAsync(e.Args[1],e.Args[2],e.Args[3]);Shutdown(0);return;}
             if(e.Args.Contains("--patch-lifecycle-self-test")){PatchLifecycleChecks.Run(e.Args.Last());Shutdown(0);return;}
             if(e.Args.Contains("--patch-organizer-self-test")){PatchOrganizerChecks.Run(e.Args.Last());Shutdown(0);return;}
@@ -44,7 +46,20 @@ public partial class App : Application
             if(e.Args.Contains("--online-candidate-scan-check")){using var source=new OnlineSource();var catalog=await source.LoadAsync(candidate:true);var report=Catalog.Scan(e.Args[1],catalog.Patches,catalog.Commit);File.WriteAllText(e.Args.Last(),System.Text.Json.JsonSerializer.Serialize(report,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));Shutdown(0);return;}
             if(e.Args.Contains("--coop-actions-self-test")){CoopActionChecks.Run(e.Args.Last());Shutdown(0);return;}
             if(e.Args.Contains("--coop-alignment-check")){await CoopActionChecks.IntegrationAsync(e.Args[1],e.Args[2],e.Args[3]);Shutdown(0);return;}
-            if(e.Args.Contains("--coop-self-test")){var checks=new MainWindow(false);await checks.CheckCoopAsync(e.Args.Last());Shutdown(0);return;}
+            if(e.Args is ["--coop-self-test", var coopReport])
+            {
+                string output = Path.GetFullPath(coopReport);
+                string data = Path.Combine(Path.GetDirectoryName(output)!, "coop-data-" + Guid.NewGuid().ToString("N"));
+                var checks = new MainWindow(false, null, data)
+                {
+                    NeonOffscreenCheck = true, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -15000, Top = -15000, ShowActivated = false
+                };
+                MainWindow = checks;
+                checks.Show();
+                await checks.CheckCoopAsync(output);
+                await ShutdownNeonCheckAsync(0); return;
+            }
             if(e.Args.Contains("--auto-update-self-test")){await AutoUpdateChecks.RunAsync(e.Args.Last());Shutdown(0);return;}
             if(e.Args.Contains("--manager-update-cleanup-self-test")){ManagerUpdateCleanupChecks.Run(e.Args.Last());Shutdown(0);return;}
             if(e.Args.Contains("--workshop-zip-self-test")){WorkshopZipChecks.Run(e.Args.Last());Shutdown(0);return;}
@@ -118,7 +133,7 @@ public partial class App : Application
             }
             if(e.Args is ["--neon-core-business-self-test", var coreBusinessReport])
             {
-                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.CheckNeonCoreBusinessAsync(coreBusinessReport);
@@ -126,7 +141,7 @@ public partial class App : Application
             }
             if(e.Args.Contains("--neon-session-scan-self-test"))
             {
-                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.CheckNeonScanQueueAsync(e.Args.Last(), e.Args.FirstOrDefault(a => a.StartsWith("--probe-", StringComparison.Ordinal)));
@@ -134,7 +149,7 @@ public partial class App : Application
             }
             if(e.Args.Contains("--neon-perf-self-test"))
             {
-                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.RunNeonPerfChecksAsync(e.Args.Last());
@@ -142,7 +157,7 @@ public partial class App : Application
             }
             if(e.Args.Contains("--neon-p2-self-test"))
             {
-                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.RunNeonP2ChecksAsync(e.Args.Last());
@@ -150,7 +165,7 @@ public partial class App : Application
             }
             if(e.Args.Contains("--neon-p1-self-test"))
             {
-                var testWindow=new MainWindow(false, null, null, UiThemes.Neon) { NeonOffscreenCheck = true };MainWindow=testWindow;
+                var testWindow=new MainWindow(false) { NeonOffscreenCheck = true };MainWindow=testWindow;
                 testWindow.WindowStartupLocation=WindowStartupLocation.Manual;testWindow.Left=-15000;testWindow.Top=-15000;testWindow.ShowActivated=false;
                 testWindow.Show();
                 await testWindow.RunNeonP1ChecksAsync(e.Args.Last());
@@ -161,15 +176,14 @@ public partial class App : Application
                 string fixtureParent=e.Args.Length>1&&!e.Args[1].StartsWith("--")
                     ?e.Args[1]
                     :Path.Combine(Path.GetTempPath(),"SpirePatch-NeonDemo");
-                var demoWindow=new MainWindow(false, null, null, UiThemes.Neon);
+                var demoWindow=new MainWindow(false);
                 MainWindow=demoWindow;
                 demoWindow.Show();
                 await demoWindow.SetupNeonIsolatedFixtureAsync(fixtureParent);
                 return;
             }
             bool neonCheck = e.Args.Any(IsNeonOffscreenCheck);
-            var window=new MainWindow(!e.Args.Any(a=>a.StartsWith("--capture")), null, null,
-                neonCheck ? UiThemes.Neon : null) { NeonOffscreenCheck = neonCheck };
+            var window=new MainWindow(onlineStartup: !neonCheck) { NeonOffscreenCheck = neonCheck };
             MainWindow=window;
             if(e.Args.Contains("--manager-update-complete")){string job=e.Args.Last();string expected=ManagerAutoUpdate.Child(AppContext.BaseDirectory,"数据/管理器更新/"+Path.GetFileName(job));if(Path.GetFullPath(job)!=expected)throw new InvalidOperationException("Invalid update completion path.");window.Loaded+=(_,_)=>File.WriteAllText(ManagerAutoUpdate.Child(job,"restart-proof.json"),System.Text.Json.JsonSerializer.Serialize(new{version=ManagerUpdates.CurrentVersion,pid=Environment.ProcessId}));}
             if(e.Args.Any(a=>a.StartsWith("--capture"))) { window.WindowStartupLocation=WindowStartupLocation.Manual;window.Left=-15000;window.Top=-15000;window.ShowActivated=false; }
@@ -195,17 +209,6 @@ public partial class App : Application
                 return;
             }
             if(e.Args.Contains("--capture-neon-toggle-repro")) { await window.CaptureNeonToggleReproAsync(e.Args[1],e.Args[2],e.Args.Contains("--record-only-trace")); await ShutdownNeonCheckAsync(0); return; }
-            if(e.Args.Contains("--capture-coop-actions")) { await window.CaptureCoopActionsAsync(e.Args[1],e.Args[2],e.Args[3],e.Args[4]); Shutdown(); }
-            if(e.Args.Contains("--capture-coop")) { await window.CheckCoopAsync(e.Args.Last(),true); Shutdown(); }
-            if(e.Args.Contains("--capture-updates")) { await window.CaptureUpdateChecksAsync(e.Args.Last()); Shutdown(); }
-            if(e.Args.Contains("--capture-workspace")) { await window.CaptureWorkspaceAsync(e.Args[1],e.Args[2]); Shutdown(); }
-            if(e.Args.Contains("--capture-mods")) { await window.CaptureLiveModsAsync(e.Args[1],e.Args[2]); Shutdown(); }
-            if(e.Args.Contains("--capture-selection")) { await window.CaptureSelectionAsync(e.Args[1],e.Args[2],e.Args[3]); Shutdown(); }
-            if(e.Args.Contains("--capture-maintenance")) { await window.CaptureMaintenanceAsync(e.Args[1],e.Args[2],e.Args[3]); Shutdown(); }
-            if(e.Args.Contains("--capture-recommendations")) { await window.CaptureRecommendationsAsync(e.Args[1],e.Args[2]); Shutdown(); }
-            if(e.Args.Contains("--capture")) { await window.CaptureAsync(e.Args.Last()); Shutdown(); }
-            if(e.Args.Contains("--capture-online")) { await window.CaptureOnlineAsync(e.Args.Last()); Shutdown(); }
-            if(e.Args.Contains("--capture-installer")) { await window.CaptureInstallerAsync(e.Args[1],e.Args[2],e.Args[3]); Shutdown(); }
         }
         catch(Exception ex)
         {

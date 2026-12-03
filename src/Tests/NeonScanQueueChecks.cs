@@ -136,7 +136,6 @@ public partial class MainWindow
             string a = CreateGame("Alpha"), b = CreateGame("Bravo");
             neonFixtureDataRoot = Directory.CreateDirectory(Path.Combine(parent, "manager")).FullName;
             neonOverrideLifecycleEvidence = LifecycleEvidenceSource.Empty;
-            ChangeUiTheme(UiThemes.Neon);
             async Task CheckHeldWatch()
             {
                 string game = CreateGame("HeldQuiet");

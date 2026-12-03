@@ -1651,7 +1651,7 @@ internal sealed partial class NeonWorkbenchView
 
         var titles = new StackPanel();
         titles.Children.Add(NeonWidgets.Text("环境、诊断与设置", 15.5, NeonPalette.InkPrimary, FontWeights.Bold));
-        var sub = NeonWidgets.Text("游戏目录、运行锁状态、日志诊断与界面风格", 12, NeonPalette.InkSecondary);
+        var sub = NeonWidgets.Text("游戏目录、进程锁、日志诊断和更新设置", 12, NeonPalette.InkSecondary);
         sub.Margin = new Thickness(0, 3, 0, 0);
         titles.Children.Add(sub);
         headGrid.Children.Add(titles);
@@ -1975,27 +1975,5 @@ internal sealed partial class NeonWorkbenchView
         netStack.Children.Add(netBtns);
         AddSection("GitHub 网络与代理", netStack);
 
-        // 5. Theme switcher (keeps Workspace accessible during the transition)
-        var themeStack = new StackPanel();
-        themeStack.Children.Add(NeonWidgets.Text("切换界面风格立即生效，不会修改任何游戏或 MOD 文件。", 11.5, NeonPalette.InkSecondary, wrap: true));
-        var themeBtns = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-        foreach (var (id, label) in new[]
-        {
-            (UiThemes.Neon, "Neon 工作台（当前）"),
-            (UiThemes.Workspace, "新版 Beta")
-        })
-        {
-            string target = id;
-            var btn = NeonWidgets.CreateStyledButton(
-                this,
-                label,
-                target == UiThemes.Neon ? "NeonPrimaryButton" : "NeonSecondaryButton",
-                () => { CloseToolsDrawer(); RequestSwitchTheme?.Invoke(target); },
-                "xs");
-            btn.Margin = new Thickness(0, 0, 6, 6);
-            themeBtns.Children.Add(btn);
-        }
-        themeStack.Children.Add(themeBtns);
-        AddSection("界面风格", themeStack);
     }
 }

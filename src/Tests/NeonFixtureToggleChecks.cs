@@ -93,7 +93,7 @@ public partial class MainWindow
                 await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 int version = modFileWatcher.ChangeVersion;
                 if (version > session.Generation && Volatile.Read(ref quietVersion) == version &&
-                    SameNeonSession(session) && (!UiThemes.IsNeon || modInventoryCleanVersion == version) &&
+                    SameNeonSession(session) && modInventoryCleanVersion == version &&
                     !modInventoryDirty &&
                     !busy && !transactionWriting && !modInventoryRefreshRunning && !neonRescanPending && activeNeonRequest == null)
                     return;

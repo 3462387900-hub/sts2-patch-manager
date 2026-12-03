@@ -163,7 +163,6 @@ public partial class MainWindow
         Directory.CreateDirectory(dataRoot);
         neonFixtureRoot = root;
         neonFixtureDataRoot = dataRoot;
-        modInventoryRefresh = null;
         neonLastUpdateCheckTimeLabel = DateTime.Now.ToString("HH:mm:ss");
         neonActivityLog.Clear();
         UseGameRoot(root);
@@ -321,7 +320,6 @@ public partial class MainWindow
         RecordNeonActivity("snapshot", $"自动创建初始环境快照（{initialSnap.Files.Length} 文件 · {ModEnvironmentSnapshots.FormatBytes(initialSnap.TotalBytes)}）。");
         RecordNeonActivity("scan", "完成隔离目录只读扫描与补丁健康核验（21 项普通 MOD · 4 项已装独立补丁）。");
 
-        ChangeUiTheme(UiThemes.Neon);
         if (neonWorkbenchView != null)
             neonWorkbenchView.DemoUtilityControlsVisible = true;
         if (!await RefreshNeonWorkbenchAsync(preserveViewport: false))
@@ -1057,9 +1055,12 @@ public partial class MainWindow
         // STEP 8: Acquire & Updates Page (获取与更新) — Version Diff, Workshop Validation, Safe Local ZIP Import
         // --------------------------------------------------------------------
         view.ClearToasts();
+        string beforePassiveView = neonLastUpdateCheckTimeLabel;
         view.SwitchTab("acquire");
         await Idle();
-        Check(view.ActiveTab == "acquire", "成功切换到「获取与更新」页面");
+        Check(view.ActiveTab == "acquire" && !modUpdateCheckRunning && !busy &&
+              neonLastUpdateCheckTimeLabel == beforePassiveView,
+            "进入获取与更新页沿用缓存，不自动联网检查或锁住导航");
 
         string acqText = string.Join(" ", Descendants<TextBlock>(view.SecondaryTabHostControl).Select(t => t.Text));
         Check(acqText.Contains("获取到") || acqText.Contains("检测到可用更新") &&
@@ -1387,6 +1388,32 @@ public partial class MainWindow
             await Idle();
         }
         Check(view.IsBatchDockOpen, "勾选 2 个普通 MOD 后浮动批量操作栏弹出");
+        var selectedFileHashes = modInventory!.Mods.Where(m => batchTargetIds.Contains(m.Id))
+            .SelectMany(m => Directory.EnumerateFiles(m.Folder)).ToDictionary(path => path, Catalog.Hash);
+        view.SearchBoxControl.Text = batchTargetIds[0];
+        await Idle();
+        Check(AllText(view.BatchDockControl).Contains("已选 2 项") &&
+              AllText(view.BatchDockControl).Contains("1 项当前被筛选隐藏"),
+            "切换筛选后保留其余勾选，并明确计数筛选隐藏项");
+        Click(Descendants<Button>(view.BatchDockControl).Single(b => Equals(b.Content, "取消")));
+        await Idle();
+        Check(!view.IsBatchDockOpen && selectedFileHashes.All(f => File.Exists(f.Key) && Catalog.Hash(f.Key) == f.Value),
+            "清空勾选收起批量栏并保持盘面字节不变");
+        view.SearchBoxControl.Text = "intentgraph";
+        await Idle();
+        var firstBatchRow = view.DeskContentControl.Children.OfType<Border>().Single(b => Equals(b.Tag, batchTargetIds[0]));
+        var firstBatchCheck = Descendants<CheckBox>(firstBatchRow).First();
+        firstBatchCheck.IsChecked = true;
+        firstBatchCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Click(Descendants<Button>(view.BatchDockControl).Single(b => Equals(b.Content, "全选当前筛选")));
+        Check(AllText(view.BatchDockControl).Contains("已选 1 项"), "全选只纳入当前过滤结果");
+        view.SearchBoxControl.Text = "";
+        await Idle();
+        var otherBatchRow = view.DeskContentControl.Children.OfType<Border>().Single(b => Equals(b.Tag, batchTargetIds[1]));
+        var otherBatchCheck = Descendants<CheckBox>(otherBatchRow).First();
+        otherBatchCheck.IsChecked = true;
+        otherBatchCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Idle();
 
         var batchDisableBtn = Descendants<Button>(view.BatchDockControl)
             .Single(b => (b.Content?.ToString() ?? "") == "批量停用");
@@ -1504,11 +1531,13 @@ public partial class MainWindow
 
         string sampleLogPath = Path.Combine(NeonDataRoot, "sample-godot-diag.log");
         File.WriteAllText(sampleLogPath, "INFO Booting SlayTheSpire2\nSystem.OverflowException: Arithmetic operation resulted in an overflow.\n   at NHealNumVfx.Render()\n");
+        string logHash = Catalog.Hash(sampleLogPath);
         await NeonDiagnoseLogFileAsync(sampleLogPath);
         await Idle();
         string diagModalText = AllText(view.ModalBackdropControl);
         Check(view.IsModalOpen && diagModalText.Contains("超大回血飘字溢出"),
             "godot.log 故障特征诊断改为通过原生 Neon 详情弹窗展示命中规则");
+        Check(Catalog.Hash(sampleLogPath) == logHash, "读取日志诊断不会改写源日志字节");
         Check(!diagModalText.Contains("令牌") && diagModalText.Contains("只读诊断") && diagModalText.Contains("前往补丁页查看"),
             "只读日志诊断弹窗隐藏写事务令牌并提供跳转补丁页按钮");
         await ShotAtScaleAsync("24-wpf-log-diagnosis-modal-100", 1.0, 1280, 850);

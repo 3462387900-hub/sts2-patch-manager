@@ -40,7 +40,6 @@ public partial class MainWindow
         string a = MakeFixture("A"), b = MakeFixture("B");
         string data = Path.Combine(parent, "data");
         Directory.CreateDirectory(data);
-        UiThemes.Save(data, UiThemes.Neon);
         GameEnvironment.SaveRoot(Path.Combine(data, "偏好.json"), a);
         var window = new MainWindow(onlineStartup: true, updates: null, isolatedStartupDataRoot: data)
         {
@@ -107,24 +106,25 @@ public partial class MainWindow
             return Task.FromResult(running);
         };
         Button? Ray() => view.TryGetModRowToggleButton("Ray");
-        bool OldShellAbsent() => shell is null && navigation is null && content is null && pageScroll is null &&
-            toast is null && backButton is null && launchButton is null && backHistory is null &&
-            controlsTimer is null && currentVisit is null && glassAmbientSurface is null && glassSidebarSurface is null &&
-            legacyNavigationVisits == 0 && legacyControlUpdates == 0;
         bool Ready(string root) => selectedInstallRoot == root && NeonRecoveryChecked(root) &&
             !busy && !transactionWriting && !modInventoryDirty && !ToggleWorkPending() &&
             view.CurrentSnapshot?.GameRoot == root && Ray()?.IsEnabled == true;
         async Task Select(string root)
         {
+            string oldRoot = selectedInstallRoot!;
+            installPreview = new(true, "Preview", oldRoot, "test", "old-token", "", "", [], 0);
             UseGameRoot(root);
+            Check(installPreview == null && report == null && lifecycleReport == null && retirePreview == null,
+                "切换目录清除旧安装确认、扫描和补丁健康结论");
             await RequestNeonWork(NeonScanWork.Directory);
             await Wait(() => Ready(root), $"当前目录 {Path.GetFileName(root)} 的真实扫描及按钮就绪");
         }
 
         await Wait(() => Ready(a) && observations >= 2, "Neon 闲置定时探测与冷启动扫描就绪");
-        Check(Content == view && OldShellAbsent() && neonGameMonitor?.IsEnabled == true,
-            "持久化 Neon 冷启动不创建旧控件、旧导航或旧刷新定时器");
-        Log($"INFO cold shell={shell != null} legacyVisits={legacyNavigationVisits} legacyUpdates={legacyControlUpdates}");
+        Check(Content == view && neonGameMonitor?.IsEnabled == true,
+            "冷启动直接显示 Neon 并启用独立进程监测");
+        Check(view.LaunchButtonControl.IsEnabled && view.CurrentSnapshot?.GameRoot == a,
+            "有效已扫描目录与启动控件同步，无需实际启动游戏");
         long scans = NeonDependencyBuildCount;
         int watch = modFileWatcher.ChangeVersion;
         running = true;
@@ -133,9 +133,9 @@ public partial class MainWindow
             "闲置探测感知外部游戏启动，GameRunning 为真并锁定 Ray 写按钮");
         running = false;
         await Wait(() => view.CurrentSnapshot?.GameRunning == false && Ray()?.IsEnabled == true, "闲置外部退出同步");
-        Check(view.CurrentSnapshot?.GameRunning == false && Ray()?.IsEnabled == true && OldShellAbsent() &&
+        Check(view.CurrentSnapshot?.GameRunning == false && Ray()?.IsEnabled == true &&
             modFileWatcher.ChangeVersion == watch && NeonDependencyBuildCount == scans,
-            "闲置探测感知外部退出并恢复 Ray 写按钮，期间无扫描或旧壳回调");
+            "闲置探测感知外部退出并恢复 Ray 写按钮，期间无清单重扫");
 
         async Task Arm(string root)
         {
@@ -167,32 +167,17 @@ public partial class MainWindow
         await Select(b);
         await Select(a);
         await RejectDelayed(a, samePath: true);
-        Check(OldShellAbsent(), "切目录和后台 Watch 归静仍未触发旧导航或旧全局控件更新");
-
         var checkedState = new Dictionary<string, NeonRecoveryStatus>(neonRecoveryStates[a]);
         neonRecoveryStates.Remove(a);
-        ChangeUiTheme(UiThemes.Workspace);
-        Check(UiThemes.IsNeon && OldShellAbsent(), "事务恢复尚未检查时拒绝切换到 Workspace");
+        Check(!NeonCanWrite(a), "事务恢复尚未检查时拒绝写入");
         foreach (string operation in new[] { NeonZipRecoveryKind, NeonUpdateRecoveryKind, NeonSnapshotRecoveryKind })
         {
             neonRecoveryStates[a] = new(checkedState);
             NeonSetRecoveryFailure(a, operation, Path.Combine(NeonDataRoot, "guard"), "隔离阻断");
-            ChangeUiTheme(UiThemes.Workspace);
-            Check(UiThemes.IsNeon && OldShellAbsent(), $"{operation} 阻断不能通过 Workspace 绕开");
+            Check(!NeonCanWrite(a), $"{operation} 阻断拒绝写入");
         }
         neonRecoveryStates[a] = checkedState;
-        ChangeUiTheme(UiThemes.Workspace);
-        Check(UiThemes.Active == UiThemes.Workspace && Content == shell && shell is not null &&
-            currentVisit?.Key == "总览" && controlsTimer?.IsEnabled == true && neonGameMonitor?.IsEnabled == false,
-            "切至 Workspace 才建立侧栏与顶栏并启用旧控件定时器");
-        neonThemeButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, neonThemeButton));
-        Check(UiThemes.IsNeon && Content == view && neonGameMonitor?.IsEnabled == true && controlsTimer?.IsEnabled == false,
-            "Workspace 侧栏仍能切回原 Neon 视图并停掉旧控件回调");
-        int visits = legacyNavigationVisits, updates = legacyControlUpdates;
-        await Task.Delay(950);
-        Check(visits > 0 && updates > 0 && visits == legacyNavigationVisits && updates == legacyControlUpdates,
-            "回到 Neon 后旧导航与旧刷新计数保持不变");
-        Log($"INFO after-legacy shell={shell != null} legacyVisits={visits} legacyUpdates={updates}");
+        Check(NeonCanWrite(a), "恢复状态通过后允许写入");
 
         var updateProbe = new DecoupleDisposalProbe();
         var discoveryProbe = new DecoupleDisposalProbe();
@@ -222,9 +207,9 @@ public partial class MainWindow
         hold!.SetResult(true);
         await Wait(() => neonDiscardedProcessProbes > discardedBeforeClose, "窗口关闭后迟到探测已丢弃");
         await Task.Delay(600);
-        Check(!IsVisible && neonGameMonitor?.IsEnabled == false && controlsTimer?.IsEnabled == false &&
+        Check(!IsVisible && neonGameMonitor?.IsEnabled == false &&
             view.ActiveWorkbenchTimers == 0 && modWatcherClosed && modFileWatcher.CurrentRoot == null &&
-            observations == probesBeforeClose, "关闭停止 Neon/旧壳定时器与原生监测，迟到探测未重新激活");
+            observations == probesBeforeClose, "关闭停止 Neon 定时器与原生监测，迟到探测未重新激活");
         Check(updateProbe.Disposed && discoveryProbe.Disposed && githubModUpdates == null && githubDiscovery == null,
             "关闭释放 GitHub 更新与发现 HTTP 服务");
     }

@@ -44,7 +44,7 @@ public partial class MainWindow
     internal Task<bool> RefreshNeonWorkbenchAsync(bool preserveViewport = true)
     {
         Dispatcher.VerifyAccess();
-        if (!UiThemes.IsNeon || neonWorkbenchView == null || neonWindowClosing || Dispatcher.HasShutdownStarted)
+        if (neonWorkbenchView == null || neonWindowClosing || Dispatcher.HasShutdownStarted)
             return Task.FromResult(false);
 
         neonSnapshotRequest++;
@@ -73,7 +73,7 @@ public partial class MainWindow
         using var ioScope = CoordinateNeonRootIo();
         // Coalesce synchronous refresh bursts and ensure the pump field is assigned first.
         await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
-        while (UiThemes.IsNeon && neonWorkbenchView != null && !neonWindowClosing && !Dispatcher.HasShutdownStarted)
+        while (neonWorkbenchView != null && !neonWindowClosing && !Dispatcher.HasShutdownStarted)
         {
             long request = neonSnapshotRequest;
             try
@@ -207,7 +207,7 @@ public partial class MainWindow
                 });
 
                 if (built.rebuiltGraph) NeonDependencyBuildCount++;
-                bool Current() => UiThemes.IsNeon && !neonWindowClosing && !Dispatcher.HasShutdownStarted &&
+                bool Current() => !neonWindowClosing && !Dispatcher.HasShutdownStarted &&
                     request == neonSnapshotRequest && rootEpoch == Volatile.Read(ref neonRootEpoch) &&
                     generation == modFileWatcher.ChangeVersion && healthEpoch == lifecycleEpoch &&
                     recoveryRevision == neonRecoveryRevision &&
@@ -246,13 +246,13 @@ public partial class MainWindow
                 if (!published)
                 {
                     NeonSnapshotDiscardCount++;
-                    if (UiThemes.IsNeon && !neonWindowClosing && root != null &&
+                    if (!neonWindowClosing && root != null &&
                         string.Equals(root, selectedInstallRoot, StringComparison.OrdinalIgnoreCase) &&
                         generation != modFileWatcher.ChangeVersion)
                         neonWorkbenchView?.WithdrawObsoleteNeonHealth(root, true, true,
                             "文件监测世代已变化，旧快照已丢弃。", neonScanning);
                 }
-                if (request == neonSnapshotRequest && (!UiThemes.IsNeon || neonWindowClosing)) return false;
+                if (request == neonSnapshotRequest && (neonWindowClosing)) return false;
                 // A stopped/mismatched watcher cannot certify a clean view; let the next
                 // root/scan request restart the pump rather than spinning.
                 if (root != null && !string.Equals(root, modFileWatcher.CurrentRoot, StringComparison.OrdinalIgnoreCase) &&

@@ -2,11 +2,13 @@ namespace SpirePatch;
 
 public partial class MainWindow
 {
- bool selectionMode;
- PatchSelection? activeSelection;
- ScanReport? selectionReport;
- readonly HashSet<string> requestedPatches=new(StringComparer.OrdinalIgnoreCase);
- string selectionStatus="";
- string? preferredSelection;
- void ClearSelection(){selectionMode=false;activeSelection=null;selectionReport=null;requestedPatches.Clear();preferredSelection=null;}
+    async Task<PatchSelection> ResolvePatchSelectionAsync(string root, string[] requestedIds, CancellationToken token)
+    {
+        var currentScan = report is { InventoryComplete: true } &&
+            report.Directory.Equals(root, StringComparison.OrdinalIgnoreCase) &&
+            report.CatalogRevision == Catalog.Revision
+            ? report
+            : await Task.Run(() => Catalog.Scan(root), token);
+        return await Task.Run(() => SelectionPlanner.Resolve(root, requestedIds, currentScan), token);
+    }
 }

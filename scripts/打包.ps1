@@ -76,7 +76,6 @@ foreach ($mode in @('safety-self-test','self-test','recommendation-self-test','o
     else { Invoke-PackagingCheck $mode }
 }
 # Verify real WPF navigation and row actions against isolated mock game folders.
-Invoke-PackagingCapture 'capture-workspace' 'ui-fixtures' 'ui-capture' '四项功能界面验证.txt'
 Invoke-PackagingCapture 'capture-neon-workbench' 'neon-workbench-fixtures' 'neon-workbench-capture' '工作台验证报告.txt'
 Invoke-PackagingCapture 'capture-neon-motion' 'neon-motion-fixtures' 'neon-motion-capture' '动效验收报告.txt'
 Invoke-PackagingCapture 'capture-neon-toggle-repro' 'neon-toggle-fixtures' 'neon-toggle-capture' '复测验收报告.txt'

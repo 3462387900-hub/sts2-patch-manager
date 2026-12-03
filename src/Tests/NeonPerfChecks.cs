@@ -349,7 +349,6 @@ public partial class MainWindow
                 Check(modInventory?.Mods.Count == n, $"{n} exact fixture inventory");
                 ResetHeartbeat();
                 var timer = Stopwatch.StartNew();
-                if (!UiThemes.IsNeon) ChangeUiTheme(UiThemes.Neon);
                 var view = neonWorkbenchView!;
                 view.SearchBoxControl.Text = "";
                 view.SetNeonPerfNameSort();

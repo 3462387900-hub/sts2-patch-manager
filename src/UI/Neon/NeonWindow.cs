@@ -90,7 +90,7 @@ public partial class MainWindow
             return;
         }
         modInventoryDirty = true;
-        report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; modTogglePreview = null;
+        report = null; states = []; ClearCoop(); installPreview = null;
         if (selectedInstallRoot != null && string.Equals(modFileWatcher.CurrentRoot, selectedInstallRoot, StringComparison.OrdinalIgnoreCase))
             QueueNeonWork(activeNeonRequest is { } active && SameNeonSession(active.Stamp)
                 ? active.Work & ~NeonScanWork.Watch | NeonScanWork.Inventory : NeonScanWork.Inventory);
@@ -217,7 +217,7 @@ public partial class MainWindow
         modSourceCheckWorkflow?.InvalidateAll();
         InvalidateNeonRecoveryCache();
         modInventoryDirty = true;
-        report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; modTogglePreview = null;
+        report = null; states = []; ClearCoop(); installPreview = null;
         InvalidateLifecycle(reason);
     }
 
@@ -414,7 +414,6 @@ public partial class MainWindow
         view.RequestOpenManagerReleasePage += () => OpenUrl(managerRelease?.ReleaseUrl ?? ManagerUpdates.RepositoryUrl);
         view.RequestOpenGitHubNetworkModal += NeonOpenGitHubNetworkModal;
         view.RequestDiagnoseGitHubNetwork += () => _ = NeonDiagnoseGitHubNetworkAsync();
-        view.RequestSwitchTheme += ChangeUiTheme;
         view.RequestSimulateExternalChange += SimulateExternalChangeInFixture;
         view.RequestOpenRecoveryLogFolder += () =>
         {
@@ -574,7 +573,6 @@ public partial class MainWindow
             if (result.Confirmed)
             {
                 InvalidateLifecycle($"批量{verb}已变更 MOD 启停状态，旧的补丁健康结论已自动失效，请重新核验。");
-                ClearSelection();
                 ClearCoop();
                 report = null;
                 states = [];
@@ -1114,7 +1112,7 @@ public partial class MainWindow
     /// </summary>
     void NotifyNeonHealthInvalidated()
     {
-        if (suppressNeonHealthInvalidationRefresh || !UiThemes.IsNeon || neonWorkbenchView == null) return;
+        if (suppressNeonHealthInvalidationRefresh || neonWorkbenchView == null) return;
         RefreshNeonWorkbench(preserveViewport: true);
     }
 
@@ -1311,7 +1309,6 @@ public partial class MainWindow
                 if (observeQuiet)
                 {
                     modSourceCheckWorkflow?.CancelAll();
-                    modTogglePreview = null;
                 }
                 await NeonRecoverTransactionsAsync(root);
             }
@@ -1539,7 +1536,6 @@ public partial class MainWindow
             return;
         }
 
-        modTogglePreview = plan;
         string srcRel = Path.GetRelativePath(root, current.Folder);
         string dstRel = enable
             ? current.Original ?? Path.Combine("mods", current.Id)
@@ -1573,7 +1569,6 @@ public partial class MainWindow
         if (NeonRejectBusyToggle("重新打开启停预览并确认") || !NeonCanWrite(plan.Root)) return;
         busy = true;
         transactionWriting = true;
-        modTogglePreview = null;
         try
         {
             var exec = await ModToggleWorkflow.ConfirmAndApplyAsync(
@@ -1584,7 +1579,6 @@ public partial class MainWindow
             modFileWatcher.DeferQuietPeriod();
             installPreview = null;
             lastInstallResult = null;
-            ClearSelection();
             ClearCoop();
             report = null;
             states = [];
@@ -1751,7 +1745,6 @@ public partial class MainWindow
         // Apply genuinely succeeded — files are now atomically moved! Coalesce health invalidation with the upcoming single refresh.
         installPreview = null;
         lastInstallResult = null;
-        ClearSelection();
         ClearCoop();
         report = null;
         states = [];
@@ -1946,7 +1939,6 @@ public partial class MainWindow
 
         if (!HasValidLifecycleReport || !ReferenceEquals(lifecycleReport, health)) return;
         retirePreview = plan;
-        retiringItem = patch.LifecycleItem;
         string relSrc = Path.GetRelativePath(root, plan.Folder);
         var ev = patch.LifecycleItem.Evidence;
 
@@ -1980,7 +1972,6 @@ public partial class MainWindow
         if (busy || transactionWriting || !Current() || !NeonCanWrite(plan.Root)) return;
         string dataRoot = NeonDataRoot;
         retirePreview = null;
-        retiringItem = null;
         busy = true;
         transactionWriting = true;
         try
@@ -2016,7 +2007,6 @@ public partial class MainWindow
             modFileWatcher.DeferQuietPeriod();
             installPreview = null;
             lastInstallResult = null;
-            ClearSelection();
             ClearCoop();
             report = null;
             states = [];

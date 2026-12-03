@@ -41,7 +41,7 @@ public partial class MainWindow
                 Title = "选择本版支持的修复载荷 ZIP",
                 Filter = "ZIP 修复包|*.zip"
             };
-            if (dialog.ShowDialog(this) != true || !UiThemes.IsNeon || busy || transactionWriting) return;
+            if (dialog.ShowDialog(this) != true || busy || transactionWriting) return;
             localPackage = Path.GetFullPath(dialog.FileName);
             preparedPackage = null;
             installPreview = null;
@@ -94,7 +94,7 @@ public partial class MainWindow
         if (neonWorkbenchView is not { } view || onlineBusy || neonWindowClosing || neonFixtureDataRoot != null) return;
         var bundle = BundleInstaller.SupportedBundle;
         var dialog = new SaveFileDialog { FileName = bundle.FileName, Filter = "ZIP 修复包|*.zip" };
-        if (dialog.ShowDialog(this) != true || !UiThemes.IsNeon || onlineBusy || neonWindowClosing) return;
+        if (dialog.ShowDialog(this) != true || onlineBusy || neonWindowClosing) return;
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         onlineCancellation = cancellation;
         onlineBusy = true;
@@ -110,7 +110,7 @@ public partial class MainWindow
         {
             onlineBusy = false;
             onlineCancellation = null;
-            if (!neonWindowClosing && UiThemes.IsNeon)
+            if (!neonWindowClosing)
             {
                 view.ShowToast(onlineStatus);
                 RefreshNeonWorkbench(preserveViewport: true);

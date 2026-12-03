@@ -10,7 +10,7 @@ public partial class MainWindow
  ManagerRelease? managerRelease;
  ManagerUpdateChannel managerUpdateChannel=ManagerUpdateChannel.Stable;
  CancellationTokenSource? managerUpdateCancellation;
- bool managerUpdateBusy,managerUpdateChecked,managerCleanupBusy;
+ bool managerUpdateBusy,managerCleanupBusy;
  string managerCleanupStatus="保留最近一次成功更新的完整回滚任务；仅清理已确认归属的旧任务和缓存。";
  string managerUpdateStatus="检查管理器自己的新版本，更新与否由你决定。";
  string? managerDownload;
@@ -19,15 +19,14 @@ public partial class MainWindow
   if(channel==managerUpdateChannel||!CanUpdateManager)return;
   try{if(rememberEnvironment)ManagerUpdates.SaveChannel(NeonDataRoot,channel);}
   catch(Exception e){managerUpdateStatus="更新通道偏好未保存："+e.Message;
-   if(UiThemes.IsNeon)neonWorkbenchView?.ShowToast(managerUpdateStatus,NeonTone.Cinnabar);
-   else ShowManagerUpdates();
+   neonWorkbenchView?.ShowToast(managerUpdateStatus,NeonTone.Cinnabar);
+
    return;}
-  managerUpdateChannel=channel;managerRelease=null;managerDownload=null;managerUpdateChecked=false;
+  managerUpdateChannel=channel;managerRelease=null;managerDownload=null;
   managerUpdateStatus=channel==ManagerUpdateChannel.Beta?
    "已切换到 Beta 测试版，尚未检查。":"已切换到稳定版，尚未检查。";
-  if(!UiThemes.IsNeon)SetLegacyManagerUpdateButton("检查更新");
-  if(UiThemes.IsNeon&&neonWorkbenchView!=null)RefreshNeonWorkbench(preserveViewport:true);
-  else ShowManagerUpdates();
+  if(neonWorkbenchView!=null)RefreshNeonWorkbench(preserveViewport:true);
+
   _=CheckManagerUpdatesAsync(true);
  }
  // The updater's worker enforces an increasing three-part assembly version.
@@ -49,9 +48,9 @@ public partial class MainWindow
 
  async Task RefreshManagerCleanupUiAsync()
  {
-  if(UiThemes.IsNeon&&neonWorkbenchView!=null)
+  if(neonWorkbenchView!=null)
    await RefreshNeonWorkbenchAsync(preserveViewport:true);
-  else if(!UiThemes.IsNeon)RefreshLegacyManagerUpdates();
+
  }
 
  static string ManagerCleanupResultText(ManagerCleanupResult result)=>
@@ -64,14 +63,14 @@ public partial class MainWindow
  {
   if(!CanUpdateManager)return;
   string root=ManagerCleanupRoot(fixtureRoot);
-  var view=UiThemes.IsNeon?neonWorkbenchView:null;
+  var view=neonWorkbenchView;
   managerCleanupBusy=true;
   bool openedNeonModal=false;
   try
   {
    await RefreshManagerCleanupUiAsync();
    var preview=await Task.Run(()=>ManagerUpdateCleanup.Preview(root));
-   if(view!=null&&(!UiThemes.IsNeon||!ReferenceEquals(view,neonWorkbenchView)||neonWindowClosing))return;
+   if(view!=null&&(!ReferenceEquals(view,neonWorkbenchView)||neonWindowClosing))return;
    if(!ManagerCleanupCanContinue||view?.IsModalOpen==true)
    {
     managerCleanupStatus="正在处理其他操作，请完成后重新预览清理。";
@@ -99,7 +98,7 @@ public partial class MainWindow
      Danger:true,
      OnConfirmAsync:async()=>
      {
-      if(!UiThemes.IsNeon||!ReferenceEquals(view,neonWorkbenchView)||neonWindowClosing)return;
+      if(!ReferenceEquals(view,neonWorkbenchView)||neonWindowClosing)return;
       if(!CanUpdateManager||view.IsModalOpen)
       {
        view.ShowToast("旧版本清理未执行：有其他操作正在处理，请完成后重新预览。",NeonTone.Amber);
@@ -117,7 +116,7 @@ public partial class MainWindow
       {
        managerCleanupBusy=false;
        await RefreshManagerCleanupUiAsync();
-       if(UiThemes.IsNeon&&ReferenceEquals(view,neonWorkbenchView)&&!neonWindowClosing)
+       if(ReferenceEquals(view,neonWorkbenchView)&&!neonWindowClosing)
         view.ShowToast(managerCleanupStatus);
       }
      },
@@ -137,7 +136,7 @@ public partial class MainWindow
   {
    managerCleanupBusy=false;
    await RefreshManagerCleanupUiAsync();
-   if(view!=null&&!openedNeonModal&&UiThemes.IsNeon&&ReferenceEquals(view,neonWorkbenchView)&&!neonWindowClosing)
+   if(view!=null&&!openedNeonModal&&ReferenceEquals(view,neonWorkbenchView)&&!neonWindowClosing)
     view.ShowToast(managerCleanupStatus);
   }
  }
@@ -145,7 +144,7 @@ public partial class MainWindow
  internal async Task CleanupOnNormalLaunchAsync(string? fixtureRoot=null)
  {
   string root=ManagerCleanupRoot(fixtureRoot);
-  bool ModalOpen()=>UiThemes.IsNeon&&neonWorkbenchView?.IsModalOpen==true;
+  bool ModalOpen()=>neonWorkbenchView?.IsModalOpen==true;
   bool CanStart()=>CanUpdateManager&&!neonWindowClosing&&!ModalOpen();
   await Task.Delay(1200);
   for(int retry=0;retry<30&&!CanStart()&&!neonWindowClosing;retry++)
@@ -174,30 +173,29 @@ public partial class MainWindow
   try{var release=managerRelease;string destination=BundleInstaller.Child(installer.DataRoot,"管理器下载/"+release.FileName);Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
    await DownloadManagerUpdateToAsync(release,destination,preferAssetApi);
    if(managerDownload!=null)await InstallDownloadedManagerAsync(true);
-  }catch(Exception e){managerUpdateStatus="无法准备更新下载："+e.Message;if(UiThemes.IsNeon&&neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus,NeonTone.Cinnabar);}else ShowManagerUpdates();}
+  }catch(Exception e){managerUpdateStatus="无法准备更新下载："+e.Message;if(neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus,NeonTone.Cinnabar);}}
  }
  async Task InstallDownloadedManagerAsync(bool confirmed)
  {
   if(!CanUpdateManager||managerRelease==null||!CanInstallManagerRelease(managerRelease)||managerDownload==null||(!confirmed&&!ConfirmManagerUpdate()))return;
-  var release=managerRelease;var archive=managerDownload;busy=true;transactionWriting=true;managerUpdateBusy=true;managerUpdateStatus="正在核对程序文件并准备更新…";if(UiThemes.IsNeon&&neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus);}else ShowManagerUpdates();
+  var release=managerRelease;var archive=managerDownload;busy=true;transactionWriting=true;managerUpdateBusy=true;managerUpdateStatus="正在核对程序文件并准备更新…";if(neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus);}
   bool handoff=false;
   try{
    var ready=await ManagerAutoUpdate.PrepareAsync(release,archive,AppContext.BaseDirectory);
-   managerUpdateStatus="已准备完成，正在交接给更新助手…";if(UiThemes.IsNeon&&neonWorkbenchView!=null)RefreshNeonWorkbench(preserveViewport:true);else ShowManagerUpdates();
+   managerUpdateStatus="已准备完成，正在交接给更新助手…";if(neonWorkbenchView!=null)RefreshNeonWorkbench(preserveViewport:true);
    await ManagerAutoUpdate.StartAndWaitReadyAsync(ready);handoff=true;
   }catch(Exception e){managerUpdateStatus="自动更新未开始："+e.Message;}
-  finally{busy=false;transactionWriting=false;managerUpdateBusy=false;if(!handoff){if(UiThemes.IsNeon&&neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus,NeonTone.Cinnabar);}else if(!UiThemes.IsNeon)RefreshLegacyManagerUpdates();}}
+  finally{busy=false;transactionWriting=false;managerUpdateBusy=false;if(!handoff){if(neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus,NeonTone.Cinnabar);}}}
   if(handoff)Application.Current.Shutdown();
  }
  async Task CheckManagerUpdatesAsync(bool showPage)
  {
   if(managerUpdateBusy||managerCleanupBusy)return;
   var channel=managerUpdateChannel;
-  managerUpdateBusy=true;managerUpdateChecked=true;managerRelease=null;managerDownload=null;
+  managerUpdateBusy=true;managerRelease=null;managerDownload=null;
   managerUpdateStatus=channel==ManagerUpdateChannel.Beta?"正在检查 Beta 预发布…":"正在检查稳定版…";
   managerUpdateCancellation=new();
-  if(showPage&&!UiThemes.IsNeon)ShowManagerUpdates();
-  else if(UiThemes.IsNeon&&neonWorkbenchView!=null)RefreshNeonWorkbench(preserveViewport:true);
+  if(neonWorkbenchView!=null)RefreshNeonWorkbench(preserveViewport:true);
   try{
    managerRelease=await managerUpdates.CheckAsync(channel,managerUpdateCancellation.Token);
    int comparison=ManagerUpdates.CompareVersions(managerRelease.Version,ManagerUpdates.CurrentReleaseVersion);
@@ -206,27 +204,19 @@ public partial class MainWindow
      "发现同主版本的新构建；自动覆盖不受支持，可仅下载 ZIP 手动安装。":
     comparison==0?"当前已是此通道的最新版本。":
      "当前安装版本高于此通道提供的版本，不会自动降级。";
-   if(!UiThemes.IsNeon)SetLegacyManagerUpdateButton(comparison>0?"↑  发现 v"+managerRelease.Version:"检查更新");
   }catch(OperationCanceledException){managerUpdateStatus="检查已取消或超时，未改动程序。可以重试或打开发布页。";}
   catch(Exception e){managerUpdateStatus="检查未完成："+e.Message;}
-  finally{managerUpdateBusy=false;managerUpdateCancellation.Dispose();managerUpdateCancellation=null;if(managerRelease==null&&!UiThemes.IsNeon)SetLegacyManagerUpdateButton("检查更新");if(UiThemes.IsNeon&&neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);if(showPage)neonWorkbenchView.ShowToast(managerUpdateStatus);}else if(!UiThemes.IsNeon)RefreshLegacyManagerUpdates();}
+  finally{managerUpdateBusy=false;managerUpdateCancellation.Dispose();managerUpdateCancellation=null;if(neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);if(showPage)neonWorkbenchView.ShowToast(managerUpdateStatus);}}
  }
  async Task DownloadManagerUpdateToAsync(ManagerRelease release,string destination,bool preferAssetApi=false)
  {
-  if(managerUpdateBusy||managerCleanupBusy)return;managerUpdateBusy=true;managerDownload=null;managerUpdateCancellation=new();managerUpdateStatus=preferAssetApi?"正在通过 GitHub 官方附件 API 下载并校验…":"正在下载，完成后自动校验…";if(UiThemes.IsNeon&&neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus);}else ShowManagerUpdates();
+  if(managerUpdateBusy||managerCleanupBusy)return;managerUpdateBusy=true;managerDownload=null;managerUpdateCancellation=new();managerUpdateStatus=preferAssetApi?"正在通过 GitHub 官方附件 API 下载并校验…":"正在下载，完成后自动校验…";if(neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus);}
   try{
-   var started=DateTimeOffset.UtcNow;
-   await managerUpdates.DownloadAsync(release,destination,new Progress<long>(n=>{
-    if(managerUpdateBusy&&!UiThemes.IsNeon)
-    {
-     double seconds=Math.Max(1,(DateTimeOffset.UtcNow-started).TotalSeconds);
-     SetLegacyManagerProgress($"已下载 {n/1024d/1024:F1} / {release.Size/1024d/1024:F1} MB · 平均 {(n/1024d/1024)/seconds:F2} MB/s");
-    }
-   }),managerUpdateCancellation.Token,preferAssetApi);
+   await managerUpdates.DownloadAsync(release,destination,ct:managerUpdateCancellation.Token,preferAssetApi:preferAssetApi);
    managerDownload=destination;managerUpdateStatus="下载完成且校验一致，可安装此更新并重启，也可保留 ZIP 稍后处理。";
   }catch(OperationCanceledException){managerUpdateStatus="下载已取消或超时，未改动当前程序。";}
   catch(Exception e){managerUpdateStatus="下载未完成："+e.Message;}
-  finally{managerUpdateBusy=false;managerUpdateCancellation.Dispose();managerUpdateCancellation=null;if(UiThemes.IsNeon&&neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus);}else if(!UiThemes.IsNeon)RefreshLegacyManagerUpdates();}
+  finally{managerUpdateBusy=false;managerUpdateCancellation.Dispose();managerUpdateCancellation=null;if(neonWorkbenchView!=null){RefreshNeonWorkbench(preserveViewport:true);neonWorkbenchView.ShowToast(managerUpdateStatus);}}
  }
  async void DownloadManagerUpdate()
  {

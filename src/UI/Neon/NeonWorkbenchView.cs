@@ -107,7 +107,6 @@ internal sealed partial class NeonWorkbenchView : Grid
     public event Action? RequestOpenManagerReleasePage;
     public event Action? RequestOpenGitHubNetworkModal;
     public event Action? RequestDiagnoseGitHubNetwork;
-    public event Action<string>? RequestSwitchTheme;
     public event Action? RequestSimulateExternalChange;
     public event Action? RequestOpenRecoveryLogFolder;
 

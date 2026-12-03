@@ -23,7 +23,6 @@ public partial class MainWindow
     neonPreviewPreparationCancellation?.Cancel();
     NeonCancelOwnedPreview();
     CancelModUpdateCheck();
-    modInventoryRefresh?.Cancel();
     localZipOperationCancellation?.Cancel();
     DiscardLocalZipPreview();
     try { neonFixtureLocalZipSession?.DiscardPreview(); } catch { }
@@ -41,11 +40,10 @@ public partial class MainWindow
     neonWorkbenchView?.ResetDirectoryVisuals(null);
     neonRecoveryStates.Remove(e.CurrentRoot);
     watchedGameRoot=modFileWatcher.CurrentRoot;
-    if(!UiThemes.IsNeon&&modInventoryRefreshRunning)pendingModInventoryRefreshRoot=e.CurrentRoot;
-    modInventoryDirty=UiThemes.IsNeon;modWatchOverflow=false;modWatchTreeChanged=false;modChangeVersion=modFileWatcher.ChangeVersion;
+    modInventoryDirty=true;modWatchOverflow=false;modWatchTreeChanged=false;modChangeVersion=modFileWatcher.ChangeVersion;
     modInventoryCleanVersion=0;
-    report=null;states=[];ClearCoop();demo=false;ClearSelection();installPreview=null;lastInstallResult=null;
-    modInventory=null;modTogglePreview=null;orphanPatchNotice=null;
+    report=null;states=[];ClearCoop();demo=false;installPreview=null;lastInstallResult=null;
+    modInventory=null;orphanPatchNotice=null;
     modStatus="目录已切换，请刷新模组列表。";
     InvalidateLifecycle("已切换游戏目录，请重新扫描补丁健康状态。");
     PollNeonGame();
@@ -57,17 +55,13 @@ public partial class MainWindow
  {
   var result=EnvironmentSession.SelectRoot(path,rememberEnvironment);
   watchedGameRoot=modFileWatcher.CurrentRoot;
-  if(UiThemes.IsNeon)
-  {
-   if(result.PreferenceError is not null)
-    neonWorkbenchView?.ShowToast("目录已选择，但未能记住路径："+result.PreferenceError,NeonTone.Amber);
-  }
-  else PublishLegacyGameRoot(result);
+  if(result.PreferenceError is not null)
+   neonWorkbenchView?.ShowToast("目录已选择，但未能记住路径："+result.PreferenceError,NeonTone.Amber);
  }
  async Task LocateGameAsync(bool startup=false)
  {
   if(busy||transactionWriting)return;
-  busy=true;locateStatus="正在查找游戏目录…";if(!startup&&!UiThemes.IsNeon)ShowLocations();
+  busy=true;locateStatus="正在查找游戏目录…";
   try{
    string? saved=EnvironmentSession.LoadRememberedRoot();
    if(startup&&saved!=null){UseGameRoot(saved);locateStatus="已恢复上次使用的目录。";return;}
@@ -79,13 +73,12 @@ public partial class MainWindow
   finally
   {
    busy=false;
-   if(!neonWindowClosing&&UiThemes.IsNeon&&neonWorkbenchView!=null)
+   if(!neonWindowClosing&&neonWorkbenchView!=null)
    {
     RefreshNeonWorkbench(preserveViewport:true);
     if(gameCandidates.Count>1)ShowNeonGameRootPickerModal(gameCandidates);
     else if(gameCandidates.Count==0&&selectedInstallRoot==null)neonWorkbenchView.ShowToast(locateStatus,NeonTone.Amber);
    }
-   else if(!neonWindowClosing&&!UiThemes.IsNeon)PublishLegacyGameDiscovery(startup);
   }
  }
 }

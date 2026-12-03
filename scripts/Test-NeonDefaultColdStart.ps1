@@ -66,21 +66,24 @@ function Test-Launch($bin, $case, $phase, $expected, $file) {
         $backWidth = $null
         $launchWidth = $null
         $detail = $null
+        $drawer = $null
         if ($expected -eq 'neon') {
-            $marker = (Wait-Control $win '环境与设置').Current.Name
+            $gear = Wait-Control $win '环境与设置'
+            $marker = $gear.Current.Name
             if ($title -notlike '*SpirePatch*' -or (Find-Control $win '经典 Beta') -or (Find-Control $win '新版 Beta')) {
                 throw "Unexpected Neon screen: $phase/$case"
             }
-        } else {
-            $workspace = Wait-Control $win '新版 Beta'
             if ($phase -eq 'candidate') {
-                $neon = Wait-Control $win 'Neon 工作台（默认）'
-                if (Find-Control $win '经典 Beta') { throw "Classic switch on candidate Workspace screen: $case" }
-                $marker = $neon.Current.Name + ' / ' + $workspace.Current.Name
-            } else {
-                $classic = Wait-Control $win '经典 Beta'
-                $marker = $classic.Current.Name + ' / ' + $workspace.Current.Name
+                $gear.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $drawer = (Wait-Control $win '选择 godot.log 诊断').Current.Name
+                if ((Find-Control $win '经典 Beta') -or (Find-Control $win '新版 Beta') -or (Find-Control $win '界面风格')) {
+                    throw "Retired theme control in settings drawer: $case"
+                }
             }
+        } else {
+            $classic = Wait-Control $win '经典 Beta'
+            $workspace = Wait-Control $win '新版 Beta'
+            $marker = $classic.Current.Name + ' / ' + $workspace.Current.Name
             $backWidth = (Wait-Control $win '← 上一步').Current.BoundingRectangle.Width
             $launchWidth = (Wait-Control $win '▶ 启动游戏').Current.BoundingRectangle.Width
             # Capture the overview before navigation. Verify the selected legacy layout
@@ -100,7 +103,7 @@ function Test-Launch($bin, $case, $phase, $expected, $file) {
             throw "Exit or preference check failed: $phase/$case"
         }
         [pscustomobject]@{phase=$phase; scenario=$case; screen=$expected; pid=$p.Id; arguments=$info.Arguments
-            window=$title; marker=$marker; backWidth=$backWidth; launchWidth=$launchWidth; modPage=$detail
+            window=$title; marker=$marker; backWidth=$backWidth; launchWidth=$launchWidth; modPage=$detail; drawer=$drawer
             beforeExists=($null -ne $before); before=$before; shown=$shown; after=$after; afterExists=($null -ne $after)
             exit=$p.ExitCode; residual=$residual; startupError=$errorFile}
     } finally {
@@ -135,8 +138,7 @@ foreach ($case in 'missing','corrupt','atlas-native','classic','workspace','neon
         $value = if ($case -eq 'corrupt') { '{' } else { '{"Schema":1,"Theme":"' + $case + '"}' }
         [IO.File]::WriteAllText($file, $value)
     }
-    $expected = if ($case -eq 'workspace') { 'workspace' } else { 'neon' }
-    $candidateRow = Test-Launch $bin $case candidate $expected $file
+    $candidateRow = Test-Launch $bin $case candidate 'neon' $file
     $candidateRow | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dir 'candidate.json')
 
     # Keep the exact candidate-used data directory at the same absolute path.

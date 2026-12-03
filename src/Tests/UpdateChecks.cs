@@ -4,11 +4,6 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Threading;
 
 namespace SpirePatch;
 public static class UpdateChecks
@@ -127,61 +122,5 @@ public static class UpdateChecks
   foreach(var bytes in new[]{corrupt,Payload[..^1],Payload.Concat(new byte[]{0}).ToArray()}){using var source=new ManagerUpdates(new Handler(_=>new(HttpStatusCode.OK){Content=new ByteArrayContent(bytes)}));try{await source.DownloadAsync(sample,destination);throw new Exception("bad download accepted");}catch(InvalidDataException){}Check(File.ReadAllText(destination)=="keep existing file"&&!Directory.EnumerateFiles(directory,"*.part").Any(),"corrupt or wrong-length download preserves existing destination and removes partial data");}
   using(var source=new ManagerUpdates(new Handler(_=>new(HttpStatusCode.OK){Content=new ByteArrayContent(Payload)}))){using var cancellation=new CancellationTokenSource();cancellation.Cancel();try{await source.DownloadAsync(sample,destination,ct:cancellation.Token);throw new Exception("cancel ignored");}catch(OperationCanceledException){}Check(File.ReadAllText(destination)=="keep existing file"&&!Directory.EnumerateFiles(directory,"*.part").Any(),"cancellation preserves existing file and removes temporary download");}
   using(var source=new ManagerUpdates(new Handler(_=>new(HttpStatusCode.OK){Content=new ByteArrayContent(Payload)}))){try{await source.DownloadAsync(sample,Path.Combine(directory,"program.exe"));throw new Exception("non-zip accepted");}catch(InvalidDataException){}Check(!File.Exists(Path.Combine(directory,"program.exe")),"download cannot be saved as an executable");}
- }
-}
-
-public partial class MainWindow
-{
- public async Task CaptureUpdateChecksAsync(string output)
- {
-  Directory.CreateDirectory(output);var lines=new List<string>();void Check(bool ok,string text){if(!ok)throw new InvalidOperationException(text);lines.Add("PASS "+text);File.WriteAllLines(Path.Combine(output,"更新界面验证.txt"),lines);}
-  IEnumerable<TControl> Controls<TControl>(DependencyObject parent) where TControl:DependencyObject {for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++){var child=VisualTreeHelper.GetChild(parent,i);if(child is TControl control)yield return control;foreach(var nested in Controls<TControl>(child))yield return nested;}}
-  async Task Idle(){await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);UpdateLayout();}
-  async Task Shot(string name){await Idle();var image=new RenderTargetBitmap((int)shell.ActualWidth,(int)shell.ActualHeight,96,96,PixelFormats.Pbgra32);image.Render(shell);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));using var file=File.Create(Path.Combine(output,name+".png"));encoder.Save(file);}
-  int downloads=0;bool failure=false;string version="9.0.0";
-  // Test source is injected only into the offscreen window, never the normal app.
-  using var source=new ManagerUpdates(new UpdateChecks.Handler(r=>{
-   if(failure)return new(System.Net.HttpStatusCode.Forbidden);
-   if(r.RequestUri!.AbsolutePath.EndsWith("/manager-beta-update.json"))
-    return UpdateChecks.Reply(UpdateChecks.Json(UpdateChecks.Sample("0.99.0-beta.1"),prerelease:true));
-   if(r.RequestUri.AbsolutePath.EndsWith("/releases"))
-    return UpdateChecks.Reply("["+UpdateChecks.Json(UpdateChecks.Sample("0.99.0-beta.1"),prerelease:true)+"]");
-   if(r.RequestUri.AbsolutePath.EndsWith("/latest")||r.RequestUri.AbsolutePath.EndsWith("/manager-update.json"))
-    return UpdateChecks.Reply(UpdateChecks.Json(UpdateChecks.Sample(version)));
-   downloads++;return new(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(UpdateChecks.Payload)};
-  }));
-  // Use a test window so production source remains readonly and fixed.
-  var test=new MainWindow(false,source){Left=-15000,Top=-15000,ShowActivated=false};test.Show();
-  try{await test.RunUpdateUiScenario(output,()=>downloads,v=>version=v,()=>failure=true);}finally{test.Close();}
-  Check(File.Exists(Path.Combine(output,"更新场景验证.txt")),"offscreen update scenarios completed without launching a game");
-  managerRelease=UpdateChecks.Sample();managerUpdateStatus="发现新版本，可以先查看更新内容，再决定是否下载。";ShowManagerUpdates();await Shot("01-发现新版与更新内容");
- }
- async Task RunUpdateUiScenario(string output,Func<int> downloads,Action<string> setVersion,Action fail)
- {
-  var lines=new List<string>();void Check(bool ok,string text){if(!ok)throw new InvalidOperationException(text);lines.Add("PASS "+text);File.WriteAllLines(Path.Combine(output,"更新场景验证.txt"),lines);}
-  IEnumerable<TControl> Controls<TControl>(DependencyObject parent) where TControl:DependencyObject{for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++){var c=VisualTreeHelper.GetChild(parent,i);if(c is TControl control)yield return control;foreach(var nested in Controls<TControl>(c))yield return nested;}}
-  async Task Idle(){await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);UpdateLayout();}
-  ShowOverview();await CheckManagerUpdatesAsync(false);Check(currentVisit?.Key=="总览"&&downloads()==0,"startup check stays on current page and does not download");
-  ShowManagerUpdates();await Idle();Check(Controls<Button>(shell).Any(b=>b.Content?.ToString()=="下载并更新")&&Controls<TextBlock>(shell).Any(t=>t.Text.Contains("新增：模组批量查看")),"new release displays notes and an explicit download choice");
-  Controls<Button>(shell).Single(b=>b.Content?.ToString()=="暂不更新").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(currentVisit?.Key=="总览"&&downloads()==0,"declining update returns without downloads or writes");
-  ShowManagerUpdates();await DownloadManagerUpdateToAsync(managerRelease!,Path.Combine(output,"界面隔离下载.zip"));Check(managerDownload!=null&&downloads()==1&&File.ReadAllBytes(managerDownload).SequenceEqual(UpdateChecks.Payload),"download workflow saves verified package and never executes it");
-  setVersion(ManagerUpdates.CurrentVersion);await CheckManagerUpdatesAsync(true);await Idle();
-  Check(!CanInstallManagerRelease(managerRelease!)&&
-   !Controls<Button>(shell).Any(b=>b.Content?.ToString()=="下载并更新"&&b.IsEnabled),
-   "same-core updates cannot bypass the safe forward-only updater");
-  setVersion("0.6.0");await CheckManagerUpdatesAsync(true);
-  Check(managerUpdateStatus.Contains("不会自动降级"),"older stable release cannot offer downgrade");
-  var betaTab=Controls<Button>(shell).Single(b=>b.Content?.ToString()=="测试版 Beta");
-  betaTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,betaTab));
-  for(int i=0;i<20&&managerUpdateBusy;i++){await Task.Delay(50);await Idle();}
-  Check(managerUpdateChannel==ManagerUpdateChannel.Beta&&managerRelease?.Version=="0.99.0-beta.1"&&
-   Controls<Button>(shell).Any(b=>b.Content?.ToString()=="下载并更新"&&b.IsEnabled),
-   "Beta selector checks GitHub prereleases and offers an explicit upgrade");
-  var stableTab=Controls<Button>(shell).Single(b=>b.Content?.ToString()=="稳定版");
-  stableTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,stableTab));
-  for(int i=0;i<20&&managerUpdateBusy;i++){await Task.Delay(50);await Idle();}
-  Check(managerUpdateChannel==ManagerUpdateChannel.Stable&&managerRelease?.Version=="0.6.0",
-   "stable selector restores the stable release source without reusing Beta metadata");
-  fail();await CheckManagerUpdatesAsync(true);await Idle();Check(managerRelease==null&&managerUpdateStatus.Contains("未完成")&&!Controls<Button>(shell).Any(b=>b.Content?.ToString()=="下载并更新"),"failed refresh clears stale release and disables downloads");
  }
 }

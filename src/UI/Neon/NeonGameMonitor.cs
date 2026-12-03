@@ -14,7 +14,6 @@ public partial class MainWindow
 
     void StartNeonGameMonitor()
     {
-        StopLegacyControls();
         if (neonGameMonitor == null)
         {
             neonGameMonitor = new DispatcherTimer(DispatcherPriority.Background)
@@ -37,7 +36,7 @@ public partial class MainWindow
 
     void PollNeonGame()
     {
-        if (neonWindowClosing || !UiThemes.IsNeon || neonGameMonitor?.IsEnabled != true ||
+        if (neonWindowClosing || neonGameMonitor?.IsEnabled != true ||
             selectedInstallRoot is not { } root) return;
 
         // Allow a new directory to be observed while a displaced probe still runs.
@@ -73,7 +72,7 @@ public partial class MainWindow
 
     void PublishNeonGameObservation(NeonScanStamp stamp, bool running, long id, long monitorEpoch)
     {
-        if (neonWindowClosing || !UiThemes.IsNeon || monitorEpoch != neonGameMonitorEpoch ||
+        if (neonWindowClosing || monitorEpoch != neonGameMonitorEpoch ||
             !SameNeonSession(stamp) || stamp.Generation != modFileWatcher.ChangeVersion || id <= neonLastPublishedProbe)
         {
             ++neonDiscardedProcessProbes;
@@ -95,7 +94,7 @@ public partial class MainWindow
         if (beforeRead != null) await beforeRead();
         // These transaction checks always read the real OS, regardless of poll results or test probes.
         bool running = await Task.Run(() => GameEnvironment.Running(root));
-        if (UiThemes.IsNeon) PublishNeonGameObservation(stamp, running, id, monitorEpoch);
+        PublishNeonGameObservation(stamp, running, id, monitorEpoch);
         return running;
     }
 }

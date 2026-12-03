@@ -325,7 +325,7 @@ public partial class MainWindow
         try
         {
             var result = await Task.Run(() => PatchOrganizer.Apply(plan, NeonDataRoot));
-            installPreview = null; lastInstallResult = null; ClearSelection(); ClearCoop();
+            installPreview = null; lastInstallResult = null; ClearCoop();
             report = null; states = []; demo = false;
             await NeonScanAndPublishAsync(plan.Root);
             InvalidateLifecycle($"已整理 {result.Moved} 项独立补丁至 mods/{PatchOrganizer.CollectionName}，请重新核验补丁健康。");
@@ -381,14 +381,7 @@ public partial class MainWindow
         try
         {
             if (requestedIds != null)
-            {
-                var currentScan = report != null && report.InventoryComplete &&
-                    report.Directory.Equals(root, StringComparison.OrdinalIgnoreCase) &&
-                    report.CatalogRevision == Catalog.Revision
-                    ? report
-                    : await Task.Run(() => Catalog.Scan(root), cts.Token);
-                selection = await Task.Run(() => SelectionPlanner.Resolve(root, requestedIds, currentScan), cts.Token);
-            }
+                selection = await ResolvePatchSelectionAsync(root, requestedIds, cts.Token);
             var pkg = await GetPreparedPackageAsync(cts.Token,
                 msg => Dispatcher.BeginInvoke(() =>
                 {
@@ -505,7 +498,6 @@ public partial class MainWindow
             NeonDeferWriteQuietPeriod(session);
             lastInstallResult = result;
             ClearCoop();
-            ClearSelection();
             modInventoryDirty = true;
             report = null;
             states = [];
@@ -1200,7 +1192,7 @@ public partial class MainWindow
 
             if (plan.RefreshInventory || result.Success)
             {
-                report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; lastInstallResult = null;
+                report = null; states = []; ClearCoop(); installPreview = null; lastInstallResult = null;
                 await NeonScanAndPublishAsync(gameRoot);
                 NeonDeferWriteQuietPeriod(writeSession);
             }
@@ -1636,7 +1628,7 @@ public partial class MainWindow
             NeonDeferWriteQuietPeriod(session);
             var result = workflowResult.Restore;
             InvalidateLifecycle("MOD 环境已恢复至历史快照，旧的补丁健康结论已自动失效，请重新核验。");
-            report = null; states = []; ClearCoop(); ClearSelection(); installPreview = null; lastInstallResult = null; modTogglePreview = null;
+            report = null; states = []; ClearCoop(); installPreview = null; lastInstallResult = null;
 
             // The restore service's internal scan has no watcher stamp. Scan again under our boundary.
             bool published = workflowResult.RefreshedInventory != null && await NeonScanAndPublishAsync(gameRoot);

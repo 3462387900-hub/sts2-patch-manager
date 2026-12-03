@@ -74,7 +74,6 @@ public partial class MainWindow
  {
   neonWindowClosing=true;
   StopNeonGameMonitor();
-  StopLegacyControls();
   CloseModWatch();
   neonWorkbenchView?.ReleaseWorkbenchResources();
   onlineCancellation?.Cancel();

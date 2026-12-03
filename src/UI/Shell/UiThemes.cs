@@ -1,54 +1,12 @@
 using System.IO;
-using System.Text.Json;
 
 namespace SpirePatch;
 
-internal sealed record UiThemePreference(int Schema, string Theme);
-
 internal static class UiThemes
 {
- internal const string Workspace="workspace";
- internal const string Neon="neon";
- internal const string FileName="界面主题.json";
- static string active=Neon;
- internal static string Active
- {
-  get=>active;
-  set
-  {
-   GameRootIoScope.CoordinateProcess=value==Neon;
-   active=value;
-  }
- }
- internal static bool IsWorkspace=>Active==Workspace;
- internal static bool IsNeon=>Active==Neon;
+    internal const string Neon = "neon";
 
- internal static string SettingsPath(string root)=>Path.Combine(root,FileName);
-
- internal static string Load(string root)
- {
-  try
-  {
-   string file=SettingsPath(root);
-   if(!File.Exists(file))return Neon;
-   var pref=JsonSerializer.Deserialize<UiThemePreference>(File.ReadAllText(file));
-   if(pref?.Schema==1&&pref.Theme is Workspace or Neon)return pref.Theme;
-  }
-  catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException){}
-  return Neon; // A corrupted preference cannot prevent the app from starting.
- }
-
- internal static void Save(string root,string theme)
- {
-  if(theme is not(Workspace or Neon))throw new ArgumentOutOfRangeException(nameof(theme));
-  var file=SettingsPath(root);
-  Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-  var temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
-  try
-  {
-   File.WriteAllText(temp,JsonSerializer.Serialize(new UiThemePreference(1,theme),new JsonSerializerOptions{WriteIndented=true}));
-   File.Move(temp,file,true);
-  }
-  finally{if(File.Exists(temp))File.Delete(temp);}
- }
+    // Neon is the only UI. The historical preference is never read or written
+    // at startup so an earlier build can still use the original file.
+    internal static string SettingsPath(string root) => Path.Combine(root, "界面主题.json");
 }

@@ -14,7 +14,7 @@ public partial class MainWindow
         File.WriteAllBytes(Path.Combine(game, "SlayTheSpire2.exe"), []);
         File.WriteAllText(Path.Combine(game, ".spirepatch-fixture"), "isolated");
         using var log = File.CreateText(report);
-        foreach (string scenario in new[] { "missing", "corrupt", "atlas-native", "classic", UiThemes.Workspace, UiThemes.Neon })
+        foreach (string scenario in new[] { "missing", "corrupt", "atlas-native", "classic", "workspace", UiThemes.Neon })
         {
             string data = Path.Combine(parent, scenario);
             GameEnvironment.SaveRoot(Path.Combine(data, "偏好.json"), game);
@@ -23,16 +23,14 @@ public partial class MainWindow
                 File.WriteAllText(file, scenario == "corrupt" ? "{" : $$"""{"Schema":1,"Theme":"{{scenario}}"}""");
             string? Hash() => File.Exists(file) ? Catalog.Hash(file) : null;
             string? before = Hash();
-            string expected = scenario == UiThemes.Workspace ? UiThemes.Workspace : UiThemes.Neon;
             var window = new MainWindow(onlineStartup: true, updates: null, isolatedStartupDataRoot: data)
             {
                 NeonOffscreenCheck = true, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual,
                 Top = -15000, Left = -15000
             };
             Application.Current.MainWindow = window;
-            bool CorrectScreen() => window.uiTheme == expected && UiThemes.Active == expected && (expected == UiThemes.Neon
-                ? window.shell == null && window.neonWorkbenchView != null && window.Content == window.neonWorkbenchView
-                : window.shell != null && window.Content == window.shell);
+            bool CorrectScreen() => window.neonWorkbenchView != null && window.Content == window.neonWorkbenchView &&
+                window.neonGameMonitor?.IsEnabled == true && GameRootIoScope.CoordinateProcess;
             try
             {
                 bool initial = CorrectScreen();
@@ -49,7 +47,7 @@ public partial class MainWindow
             }
             string? after = Hash();
             if (after != before) throw new InvalidDataException($"关闭后主题文件变化：{scenario}");
-            log.WriteLine($"PASS {scenario} => {expected}, shell={window.shell != null}, before={before ?? "missing"}, after={after ?? "missing"}");
+            log.WriteLine($"PASS {scenario} => neon, before={before ?? "missing"}, after={after ?? "missing"}");
         }
     }
 }

@@ -32,12 +32,13 @@ public static class WorkspaceChecks
    ModDependencyPaging.Items(relations,99).SequenceEqual(Enumerable.Range(21,7)),
    "out-of-range pages clamp safely after filtering");
   var original=Snapshot();Check(ModManager.Scan(root).Mods.Count==7,"manifest inventory reads IDs and shared directories without changing files");
-  var presentation=ModListView.Rows(root,ModManager.Scan(root),_=>"未检查");
-  Check(ModListView.Filter(presentation,"修复补丁","全部","").Length==1&&
-   ModListView.Filter(presentation,"普通 MOD","全部","").Length==6&&
-   ModListView.Filter(presentation,"普通 MOD","全部","独立").Single().Mod.Id=="TestSolo"&&
-   ModListView.Filter(presentation,"普通 MOD","启用","").Length==6,
-   "virtual list filters only data by category, enabled state, and search");
+  var presentation=NeonWorkbenchBuilder.Build(root,false,ModManager.Scan(root),null,Catalog.Scan(root),null,
+   false,false,false,"",null,null,null,null);
+  Check(presentation.AllRows.Length==6&&
+   presentation.AllRows.All(row=>row.Mod.Id!="LargeHealDisplayFix")&&
+   NeonWorkbenchBuilder.FilterAndSort(presentation.AllRows,"all","独立","name").Single().Mod.Id=="TestSolo"&&
+   NeonWorkbenchBuilder.FilterAndSort(presentation.AllRows,"disabled","","name").Length==0,
+   "Neon inventory excludes independent patches and filters by status and search");
   Check(ModPresentation.IsIndependentPatch(Find("LargeHealDisplayFix"))&&!ModPresentation.IsIndependentPatch(Find("TestSolo"))&&
    !ModPresentation.IsIndependentPatch(Find("HextechRunes")),"mod list groups only catalogued independent patches, never original mods");
   Reject(()=>ModManager.Preview(root,Find("TestBase").Folder,false),"cannot disable a declared dependency while a dependent mod is active");
@@ -128,7 +129,12 @@ public static class WorkspaceChecks
   Reject(()=>GameEnvironment.LaunchInfo(root),"marked test fixtures cannot launch a game");Reject(()=>GameEnvironment.LaunchInfo(first),"invalid game executable is rejected before launching");
   byte[] exe=new byte[128];exe[0]=(byte)'M';exe[1]=(byte)'Z';File.WriteAllBytes(Path.Combine(first,"SlayTheSpire2.exe"),exe);var info=GameEnvironment.LaunchInfo(first);
   Check(info.FileName==Path.Combine(first,"SlayTheSpire2.exe")&&info.WorkingDirectory==first&&!info.UseShellExecute&&info.Arguments.Length==0,"launch uses exact selected executable and game working directory without shell interpolation");
-  bool contention=GameEnvironment.WithLock(root,()=>Task.Run(()=>{try{GameEnvironment.WithLock(root,()=>true);return false;}catch(InvalidOperationException){return true;}}).GetAwaiter().GetResult());Check(contention,"concurrent game-folder operations are blocked by named mutex");
+  bool contention=GameEnvironment.WithLock(root,()=>Task.Run(()=>
+  {
+   try { GameEnvironment.WithLock(root,()=>true);return false; }
+   catch(LocalGameRootLockException) { return true; }
+  }).GetAwaiter().GetResult());
+  Check(contention,"process-coordinated game-folder operations reject a competing holder");
   File.WriteAllText(Path.Combine(parent,"互斥锁验证.json"),JsonSerializer.Serialize(new{root,name=GameEnvironment.MutexName(root)}));
  }
 }

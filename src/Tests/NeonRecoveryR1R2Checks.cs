@@ -28,7 +28,7 @@ internal static class NeonRecoveryR1R2Checks
             fixture.Mod.Folder != Path.Combine(a, "mods", "Writer") || fixture.Toggle.Root != a ||
             Path.GetDirectoryName(fixture.Transaction) != parent ||
             !Guid.TryParseExact(Path.GetFileName(fixture.Transaction), "N", out _) ||
-            GameEnvironment.LoadRoot(Path.Combine(data, "偏好.json")) != a || UiThemes.Load(data) != UiThemes.Neon)
+            GameEnvironment.LoadRoot(Path.Combine(data, "偏好.json")) != a)
             throw new InvalidDataException("Recovery fixture paths or preferences do not match the staged case.");
         foreach (string root in new[] { a, b })
         {
@@ -53,7 +53,6 @@ internal static class NeonRecoveryR1R2Checks
         string a = MakeGame("A"), b = MakeGame("B");
         string data = Directory.CreateDirectory(Path.Combine(home, "data")).FullName;
         GameEnvironment.SaveRoot(Path.Combine(data, "偏好.json"), a);
-        UiThemes.Save(data, UiThemes.Neon);
 
         var mod = ModManager.Scan(a).Mods.Single();
         var target = ModEnvironmentSnapshots.Create(a, data, "目标快照");
@@ -198,7 +197,7 @@ public partial class MainWindow
             } while (busy || transactionWriting || activeNeonRequest != null || neonRescanPending ||
                 (completed != null && !completed()));
         }
-        Check(EnvironmentSession.LoadRememberedRoot() == root && UiThemes.IsNeon &&
+        Check(EnvironmentSession.LoadRememberedRoot() == root &&
             Environment.ProcessId != fixture.StagePid && NeonDataRoot == fixture.DataRoot,
             $"cold process {Environment.ProcessId} loaded persisted preferences from stage process {fixture.StagePid}");
         await WaitForQueue();
@@ -244,8 +243,7 @@ public partial class MainWindow
         if (probe == "all")
         {
             await CheckWriteEntries();
-            ChangeUiTheme(UiThemes.Workspace);
-            Check(UiThemes.IsNeon, "blocked A cannot switch to Workspace");
+            Check(!NeonCanWrite(root), "blocked A cannot write");
         }
         UseGameRoot(fixture.B);
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
@@ -259,8 +257,6 @@ public partial class MainWindow
         }
         UseGameRoot(root);
         Check(!NeonRecoveryChecked(root) && !NeonCanWrite(root), "A requires a fresh recovery check on return");
-        ChangeUiTheme(UiThemes.Workspace);
-        Check(UiThemes.IsNeon, $"unchecked A refused a switch to Workspace; theme={uiTheme}");
         if (probe != "all") return;
         await NeonDeleteEnvironmentSnapshotAsync(fixture.SafetyId);
         await NeonCreateEnvironmentSnapshotAsync("unchecked fixture");
