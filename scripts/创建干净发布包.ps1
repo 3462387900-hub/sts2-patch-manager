@@ -1,4 +1,4 @@
-param(
+﻿param(
  [Parameter(Mandatory=$true)][string]$ApplicationDirectory,
  [Parameter(Mandatory=$true)][string]$ArchivePath,
  [Parameter(Mandatory=$true)][string]$Version
@@ -44,10 +44,17 @@ try {
  [IO.File]::Copy($manifestPath,(Join-Path $payload 'manager-files.json'),$false)
  if ([IO.File]::Exists($archive)) { throw 'Release archive already exists.' }
  Add-Type -AssemblyName System.IO.Compression.FileSystem
- [IO.Compression.ZipFile]::CreateFromDirectory($payload,$archive,[IO.Compression.CompressionLevel]::Optimal,$true)
+ Add-Type -AssemblyName System.IO.Compression
+ $archivePrefix='尖塔修补站-v'+$Version+'/'
+ $writer=[IO.Compression.ZipFile]::Open($archive,[IO.Compression.ZipArchiveMode]::Create)
+ try {
+  foreach ($name in @($entries.Name)+@('manager-files.json')) {
+   $source=Join-Path $payload $name
+   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($writer,$source,($archivePrefix+$name),[IO.Compression.CompressionLevel]::Optimal)
+  }
+ } finally {$writer.Dispose()}
  $zip=[IO.Compression.ZipFile]::OpenRead($archive)
  try {
-  $archivePrefix='尖塔修补站-v'+$Version+'/'
   $found=New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
   foreach ($item in $zip.Entries) {
    if (!$item.FullName.StartsWith($archivePrefix,[StringComparison]::Ordinal) -or $item.FullName.Contains('\')) { throw 'Archive root is invalid.' }

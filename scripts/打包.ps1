@@ -109,8 +109,7 @@ Copy-Item -LiteralPath $notes -Destination (Join-Path $appFolder '本版更新�
 & (Join-Path $PSScriptRoot '验证发布声明.ps1') -Directory $appFolder -SourceRoot $sourceRoot
 & (Join-Path $PSScriptRoot '生成程序清单.ps1') -Directory $appFolder
 $archive = Join-Path $runRoot ('SpirePatch-v' + $version + '-win-x64.zip')
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory($appFolder, $archive, [IO.Compression.CompressionLevel]::Optimal, $true)
+& (Join-Path $PSScriptRoot '创建干净发布包.ps1') -ApplicationDirectory $appFolder -ArchivePath $archive -Version $version
 & (Join-Path $PSScriptRoot '验证发布声明.ps1') -Directory $appFolder -SourceRoot $sourceRoot -ArchivePath $archive
 $checksum = [ordered]@{ version=$version; file_name=[IO.Path]::GetFileName($archive); bytes=(Get-Item -LiteralPath $archive).Length; sha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash }
 $checksum | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runRoot '校验信息.json') -Encoding utf8
