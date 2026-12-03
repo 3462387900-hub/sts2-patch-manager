@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Directory)
+﻿param([Parameter(Mandatory=$true)][string]$Directory)
 $ErrorActionPreference='Stop'
 $Directory=[IO.Path]::GetFullPath($Directory).TrimEnd('\')
 $version=[Reflection.AssemblyName]::GetAssemblyName((Join-Path $Directory 'SpirePatch.dll')).Version.ToString(3)

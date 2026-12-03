@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 5.1
 param(
     [Parameter(Mandatory=$true)][string]$Directory,
     [string]$SourceRoot=(Split-Path -Parent $PSScriptRoot),
