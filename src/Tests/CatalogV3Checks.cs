@@ -39,10 +39,15 @@ public static class CatalogV3Checks
   Check(Same(baseline),"preflight, cancellation and rejection leave every mod byte unchanged");
   foreach(string id in Added){
    var preview=await installer.RunAsync(package,root,"Preview",selectedIds:[id]);
-   Check(Same(baseline)&&preview.Files.Where(f=>f.Relative.StartsWith("mods\\"+id+"\\")).Count()==2,id+" previews its two runtime files without changing mods");
+   string relativeFolder=Path.Combine("mods",PatchOrganizer.CollectionName,id);
+   var expectedRuntime=new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {Path.Combine(relativeFolder,id+".dll"),Path.Combine(relativeFolder,id+".json")};
+   var patchFiles=preview.Files.Where(f=>f.Relative.StartsWith(relativeFolder+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)).ToArray();
+   Check(Same(baseline)&&patchFiles.Length==expectedRuntime.Count&&expectedRuntime.SetEquals(patchFiles.Select(f=>f.Relative)),
+    id+" previews its two runtime files without changing mods");
    var installed=await installer.RunAsync(package,root,"Install",preview.Token,preview.SelectedIds);var after=Catalog.Scan(root);
    Check(installed.Version=="20261102.3"&&after.Patches.Where(p=>installed.SelectedIds!.Contains(p.Patch.Id)).All(p=>p.Status=="已安装"),id+" installs and validates required closure");
-   Check(!Directory.Exists(Path.Combine(root,"mods",id,"patch-info")),id+" keeps descriptive JSON outside game mods");
+   Check(!Directory.Exists(Path.Combine(root,relativeFolder,"patch-info")),id+" keeps descriptive JSON outside game mods");
    var noop=await installer.RunAsync(package,root,"Preview",selectedIds:[id]);Check(noop.Changed==0,id+" repeated installation has no writes");
    if(id==Added[0]||id==Added[1]){string journal=Path.Combine(installed.Backup,"restore.json");var legacy=JsonNode.Parse(File.ReadAllText(journal))!;legacy["version"]=id==Added[0]?"20261102.1":"20261102.2";File.WriteAllText(journal,legacy.ToJsonString());}
    var undo=await installer.RunAsync(package,root,"RollbackPreview");await installer.RunAsync(package,root,"Rollback",undo.Token);
