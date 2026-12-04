@@ -1,12 +1,20 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace SpirePatch;
 
 internal sealed partial class NeonWorkbenchView
 {
-    internal const int NeonModPageSize = 40;
+    internal const int NeonModPageSize = 50;
+    internal const int NeonInitialModRows = 20;
+    const int NeonRevealBatchSize = 10;
+    const double NeonRevealDistance = 180;
+    NeonWorkbenchRow[] neonFullPage = [];
+    NeonWorkbenchRow[] neonFilteredRows = [];
+    int neonRevealedCount;
+    bool neonRevealQueued;
+    TextBlock? neonRevealHint;
     int neonModPage = 1;
     int neonListScrollRequest;
     long neonRowBuildCount;
@@ -23,7 +31,8 @@ internal sealed partial class NeonWorkbenchView
     internal int NeonRealizedModRows => neonPageRows.Count;
     internal long NeonModRowBuildCount => neonRowBuildCount;
     internal int NeonCurrentModPage => neonModPage;
-    internal void SetNeonPerfNameSort() => sortCombo.SelectedIndex = 1;
+    internal void SetNeonPerfNameSort() => sortCombo.SelectedIndex = 0;
+    internal void SetNeonPrioritySort() => sortCombo.SelectedIndex = 1;
 
     void ResetNeonListChildren()
     {
@@ -31,6 +40,9 @@ internal sealed partial class NeonWorkbenchView
         deskContentStack.Children.Clear();
         visibleRowVisuals.Clear();
         neonPageRows.Clear();
+        neonFullPage = [];
+        neonFilteredRows = [];
+        neonRevealedCount = 0;
         neonTopPagerHost.Visibility = Visibility.Collapsed;
     }
 
@@ -120,6 +132,7 @@ internal sealed partial class NeonWorkbenchView
 
     void ReconcileNeonListPage(NeonWorkbenchRow[] filtered, bool cascade)
     {
+        int previousPage = neonModPage;
         NeonWorkbenchRow[] page;
         int pages;
         if (!TryBuildPinnedVisualPage(filtered, out page, out pages))
@@ -135,6 +148,15 @@ internal sealed partial class NeonWorkbenchView
             neonModPage = Math.Clamp(neonModPage, 1, pages);
             page = filtered.Skip((neonModPage - 1) * NeonModPageSize).Take(NeonModPageSize).ToArray();
         }
+        neonFullPage = page;
+        neonFilteredRows = filtered;
+        if (neonExplicitPage || previousPage != neonModPage)
+            neonRevealedCount = 0;
+        int selectedIndexOnPage = neonExplicitPage || selectedModId == null ? -1 :
+            Array.FindIndex(page, r => r.Mod.Id.Equals(selectedModId, StringComparison.OrdinalIgnoreCase));
+        neonRevealedCount = Math.Min(page.Length, Math.Max(NeonInitialModRows,
+            Math.Max(neonRevealedCount, RevealCountForIndex(selectedIndexOnPage))));
+        page = page.Take(neonRevealedCount).ToArray();
         var ids = page.Select(x => x.Mod.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var key in neonPageRows.Where(kv => !ids.Contains(kv.Value.Row.Mod.Id)).Select(kv => kv.Key).ToArray())
         {
@@ -192,6 +214,13 @@ internal sealed partial class NeonWorkbenchView
             RememberNeonPageRow(row, element, isAltRow);
             desired.Add(element);
         }
+        if (neonRevealedCount < neonFullPage.Length)
+        {
+            neonRevealHint ??= NeonWidgets.Text("", 12, NeonPalette.InkSecondary);
+            neonRevealHint.Margin = new Thickness(14, 8, 14, 8);
+            UpdateNeonRevealHint();
+            desired.Add(neonRevealHint);
+        }
         if (pages > 1)
         {
             EnsureNeonPagePager();
@@ -238,6 +267,60 @@ internal sealed partial class NeonWorkbenchView
             deskContentStack.Children.Insert(i, desired[i]);
         }
         UpdateRowSelectionVisualsOnly();
+        QueueNeonPageReveal(onlyIfNoScrollbar: true);
+    }
+
+    static int RevealCountForIndex(int index) =>
+        ((index + NeonRevealBatchSize) / NeonRevealBatchSize) * NeonRevealBatchSize;
+
+    void UpdateNeonRevealHint() =>
+        neonRevealHint!.Text = $"向下滚动继续加载 · 本页已显示 {neonRevealedCount} / {neonFullPage.Length} 项";
+
+    void QueueNeonPageReveal(bool onlyIfNoScrollbar = false)
+    {
+        if (neonRevealQueued || neonRevealedCount >= neonFullPage.Length || activeTab != "workbench")
+            return;
+        neonRevealQueued = true;
+        int scrollRequest = neonListScrollRequest;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            neonRevealQueued = false;
+            if (activeTab != "workbench" || !deskScrollViewer.IsVisible || deskScrollViewer.ViewportHeight <= 0)
+                return;
+            if (scrollRequest != neonListScrollRequest)
+            {
+                QueueNeonPageReveal(onlyIfNoScrollbar: true);
+                return;
+            }
+
+            double remaining = deskScrollViewer.ScrollableHeight - deskScrollViewer.VerticalOffset;
+            if ((!onlyIfNoScrollbar && remaining <= NeonRevealDistance) || deskScrollViewer.ScrollableHeight <= 0)
+                AppendNeonPageRows(neonRevealedCount + NeonRevealBatchSize);
+        }));
+    }
+
+    void AppendNeonPageRows(int count)
+    {
+        int end = Math.Min(count, neonFullPage.Length);
+        if (end <= neonRevealedCount) return;
+        for (int i = neonRevealedCount; i < end; i++)
+        {
+            var row = neonFullPage[i];
+            bool alt = i % 2 == 1;
+            var element = BuildModRowElement(row, alt);
+            RememberNeonPageRow(row, element, alt);
+            DebugRowLifecycleEvent?.Invoke(row.Mod.Id, "insert");
+            deskContentStack.Children.Insert(i, element);
+        }
+
+        neonRevealedCount = end;
+        if (end == neonFullPage.Length)
+            deskContentStack.Children.Remove(neonRevealHint!);
+        else
+            UpdateNeonRevealHint();
+        UpdateRowSelectionVisualsOnly();
+        UpdateBatchDock(neonFilteredRows);
+        QueueNeonPageReveal(onlyIfNoScrollbar: true);
     }
 
     void EnsureNeonPagePager()
@@ -271,21 +354,29 @@ internal sealed partial class NeonWorkbenchView
             BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(14, 10, 14, 10), Child = grid };
     }
 
-    internal void ChangeNeonModPage(int page)
+    internal void ChangeNeonModPage(int page, bool animateSettle = false, bool preserveScroll = false)
     {
         neonModPage = Math.Max(1, page);
         neonExplicitPage = true;
-        try { RenderWorkbenchContent(preserveScroll: false); }
+        try { RenderWorkbenchContent(preserveScroll: preserveScroll, animateSettle: animateSettle); }
         finally { neonExplicitPage = false; }
     }
 
     void EnsureNeonPageForMod(string modId)
     {
         if (currentSnapshot == null || workbenchMode != "list") return;
-        var rows = NeonWorkbenchBuilder.FilterAndSort(currentSnapshot.AllRows, activeFilter, searchBox.Text, sortBy);
+        int currentIndex = Array.FindIndex(neonFullPage, r => r.Mod.Id.Equals(modId, StringComparison.OrdinalIgnoreCase));
+        if (currentIndex >= 0)
+        {
+            AppendNeonPageRows(RevealCountForIndex(currentIndex));
+            return;
+        }
+
+        var rows = neonFilteredRows;
         int index = Array.FindIndex(rows, r => r.Mod.Id.Equals(modId, StringComparison.OrdinalIgnoreCase));
         if (index < 0) return;
         int page = index / NeonModPageSize + 1;
         if (page != neonModPage) ChangeNeonModPage(page);
+        AppendNeonPageRows(RevealCountForIndex(index % NeonModPageSize));
     }
 }

@@ -64,7 +64,7 @@ public partial class MainWindow
 
         Width = 1280;
         Height = 851;
-        string root = await Setup54ModPage2FixtureAsync(parent);
+        string root = await Setup64ModPage2FixtureAsync(parent);
         await Idle();
 
         var view = neonWorkbenchView!;
@@ -237,13 +237,15 @@ public partial class MainWindow
         NeonMotion.RecordingTimeScale = traceScale;
         try
         {
-            Check(view.CurrentSnapshot?.AllRows.Length == 54,
-                $"已构建 54 项独立 MOD 隔离样本（实际 {view.CurrentSnapshot?.AllRows.Length} 项）");
+            Check(true, $"CultureInfo={System.Globalization.CultureInfo.CurrentCulture.Name}; UICulture={System.Globalization.CultureInfo.CurrentUICulture.Name}");
+            Check(view.CurrentSnapshot?.AllRows.Length == 64,
+                $"已构建 64 项独立 MOD 隔离样本（实际 {view.CurrentSnapshot?.AllRows.Length} 项）");
             Check(view.CurrentSnapshot?.IsLifecycleHealthValid == true &&
                   view.WatcherBannerControl.Visibility == Visibility.Collapsed,
                 "基线初始状态下补丁健康有效且顶部过期提示横幅收起");
 
-            // Navigate to Page 2 under default "问题优先" sort
+            view.SetNeonPrioritySort();
+            // Navigate to Page 2 under "问题优先" sort
             view.ChangeNeonModPage(2);
             await Idle();
             Check(view.NeonCurrentModPage == 2 && view.DeskContentControl.Children.Count > 10,
@@ -500,7 +502,7 @@ public partial class MainWindow
         }
     }
 
-    async Task<string> Setup54ModPage2FixtureAsync(string parent)
+    async Task<string> Setup64ModPage2FixtureAsync(string parent)
     {
         string root = await SetupNeonIsolatedFixtureAsync(parent);
 
@@ -546,11 +548,11 @@ public partial class MainWindow
             File.WriteAllText(Path.Combine(dir, id + ".dll"), $"{id}@{version} fixture payload");
         }
 
-        // Add 28 Page-1 healthy leaf MODs (A10..A37 sort ahead of Z* so Page 1 holds 40 items)
-        for (int i = 1; i <= 28; i++)
+        // Add 38 healthy leaf MODs sort ahead of the page-two Z rows
+        for (int i = 1; i <= 38; i++)
             WriteExtraLeafMod($"P1_Leaf{i:D2}", $"A{9 + i:D2}_Page1Mod{i:D2}", "1.0.0");
 
-        // Add 2 Page-2 enabled leaf MODs + 3 Page-2 disabled leaf MODs (21 + 33 = 54 normal MODs -> 40 on Page 1, 14 on Page 2)
+        // Add 2 Page-2 enabled leaf MODs + 3 Page-2 disabled leaf MODs (21 + 43 = 64 normal MODs -> 50 on Page 1, 14 on Page 2)
         WriteExtraLeafMod("Z01_Page2Disable", "Z01_第2页停用重排测试", "1.0.0");
         WriteExtraLeafMod("Z02_Page2Peer", "Z02_第2页对照模组", "1.0.0");
         WriteExtraLeafMod("A00_Page2EnableCross", "A00_第2页启用跨页测试", "1.0.0");
@@ -569,8 +571,8 @@ public partial class MainWindow
         });
 
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
-        if (neonWorkbenchView?.CurrentSnapshot == null || neonWorkbenchView.CurrentSnapshot.AllRows.Length != 54)
-            throw new InvalidOperationException("54 项样本创建数量不符：" + neonWorkbenchView?.CurrentSnapshot?.AllRows.Length);
+        if (neonWorkbenchView?.CurrentSnapshot == null || neonWorkbenchView.CurrentSnapshot.AllRows.Length != 64)
+            throw new InvalidOperationException("64 项样本创建数量不符：" + neonWorkbenchView?.CurrentSnapshot?.AllRows.Length);
         return root;
     }
 }

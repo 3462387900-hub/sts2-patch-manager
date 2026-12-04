@@ -62,11 +62,11 @@ function Invoke-PackagingCheck([string]$Mode, [string[]]$Paths = @(), [string]$P
     }
 }
 
-function Invoke-PackagingCapture([string]$Mode, [string]$FixtureName, [string]$OutputName, [string]$ProofName) {
+function Invoke-PackagingCapture([string]$Mode, [string]$FixtureName, [string]$OutputName, [string]$ProofName, [string[]]$ExtraArguments = @()) {
     $fixtures = Join-Path $testRoot $FixtureName
     $output = Join-Path $testRoot $OutputName
     New-Item -ItemType Directory -Path $fixtures, $output -Force | Out-Null
-    Invoke-PackagingCheck $Mode @($fixtures, $output) (Join-Path $output $ProofName)
+    Invoke-PackagingCheck $Mode (@($fixtures, $output) + $ExtraArguments) (Join-Path $output $ProofName)
 }
 
 foreach ($mode in @('safety-self-test','self-test','recommendation-self-test','online-self-test','github-mod-install-self-test','github-mod-discovery-self-test','github-network-self-test', 'supply-station-self-test', 'supply-station-manifest-self-test','supply-station-content-self-test','workshop-mod-install-self-test','workshop-mod-update-self-test','update-self-test','auto-update-self-test','coop-self-test','coop-actions-self-test','catalog-v3-self-test','patch-organizer-self-test','patch-lifecycle-self-test','workspace-integration-self-test','manager-update-cleanup-self-test','workshop-zip-self-test','neon-recovery-r1-r2-self-test','neon-core-business-self-test','neon-decouple-self-test','neon-default-theme-self-test','neon-session-scan-self-test','neon-p1-self-test','neon-p2-self-test','neon-perf-self-test')) {
@@ -78,9 +78,13 @@ foreach ($mode in @('safety-self-test','self-test','recommendation-self-test','o
 # Verify real WPF navigation and row actions against isolated mock game folders.
 Invoke-PackagingCapture 'capture-neon-workbench' 'neon-workbench-fixtures' 'neon-workbench-capture' '工作台验证报告.txt'
 Invoke-PackagingCapture 'capture-neon-motion' 'neon-motion-fixtures' 'neon-motion-capture' '动效验收报告.txt'
-Invoke-PackagingCapture 'capture-neon-toggle-repro' 'neon-toggle-fixtures' 'neon-toggle-capture' '复测验收报告.txt'
+foreach ($culture in @('en-US', 'zh-CN')) {
+    Invoke-PackagingCapture 'capture-neon-toggle-repro' "neon-toggle-fixtures-$culture" "neon-toggle-capture-$culture" '复测验收报告.txt' @('--culture', $culture)
+    Write-Output "PASS toggle culture: $culture"
+}
 
 if (!$BuildOnly) {
+    & (Join-Path $PSScriptRoot '测试发布流程.ps1')
     Invoke-PackagingCheck 'integration-check' @([IO.Path]::GetFullPath($Bundle), [IO.Path]::GetFullPath($Fixture))
 }
 

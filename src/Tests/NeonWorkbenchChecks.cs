@@ -543,6 +543,101 @@ public partial class MainWindow
         var view = neonWorkbenchView!;
         var snap = view.CurrentSnapshot!;
 
+        if (!busyToggleOnly)
+        {
+            var sort = Descendants<ComboBox>(view).Single(c => AutomationProperties.GetName(c) == "排序方式");
+            IEnumerable<string> RenderedIds() => view.DeskContentControl.Children.OfType<Border>()
+                .Select(b => b.Tag).OfType<string>();
+            void AssertSort(string mode)
+            {
+                var expected = NeonWorkbenchBuilder.FilterAndSort(snap.AllRows, "all", "", mode);
+                Check(RenderedIds().SequenceEqual(expected.Take(view.NeonRealizedModRows).Select(r => r.Mod.Id)),
+                    $"排序 {sort.SelectedItem} 与工作台实际行序一致");
+            }
+            Check(Equals(sort.SelectedItem, "名称 A–Z"), "启动默认显示名称 A–Z");
+            AssertSort("name");
+            sort.SelectedIndex = 1;
+            await Idle();
+            AssertSort("priority");
+            sort.SelectedIndex = 2;
+            await Idle();
+            AssertSort("enabled");
+            sort.SelectedIndex = 0;
+            await Idle();
+            AssertSort("name");
+
+            var row = view.DeskContentControl.Children.OfType<Border>().First(b => b.Tag is string);
+            var item = snap.AllRows.Single(r => r.Mod.Id == (string)row.Tag);
+            var name = Descendants<TextBox>(row).Single();
+            Check(name.Text == item.Mod.Name && name.IsReadOnly && name.MaxWidth == 340 &&
+                  Equals(name.ToolTip, item.Mod.Name) && name.Cursor == Cursors.IBeam &&
+                  name.FontSize == 13.5 && name.FontWeight == FontWeights.SemiBold &&
+                  name.BorderThickness == new Thickness(0) && name.Padding == new Thickness(0) &&
+                  name.Template.FindName("PART_ContentHost", name) is ScrollViewer,
+                "名称使用独立只读可选模板、尺寸与完整名称提示");
+            var menu = row.ContextMenu;
+            Check(menu != null && ReferenceEquals(name.ContextMenu, menu), "模组行与名称共用 Neon 菜单");
+            Check(view.DeskContentControl.Margin.Bottom == 0, "未勾选时列表底部留白为 0");
+
+            var previousClipboard = Clipboard.GetDataObject();
+            try
+            {
+                name.Select(0, Math.Min(4, name.Text.Length));
+                name.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                {
+                    RoutedEvent = Mouse.MouseUpEvent
+                });
+                Check(name.SelectionLength > 0 && !view.IsInspectorOpen && view.SelectedModId == null,
+                    "名称选择区域左键松开保持选区且不打开详情");
+                ApplicationCommands.Copy.Execute(null, name);
+                Check(Clipboard.GetText() == name.SelectedText, "名称选区支持 Ctrl+C 对应的 WPF Copy 命令");
+
+                async Task OpenAndCopy(FrameworkElement owner, string label, string expected)
+                {
+                    owner.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Right)
+                    {
+                        RoutedEvent = Mouse.PreviewMouseUpEvent
+                    });
+                    await Idle();
+                    Check(menu!.IsOpen && PresentationSource.FromVisual(menu) != null &&
+                          ReferenceEquals(menu.PlacementTarget, owner),
+                        $"右键路由实际打开独立 WPF Popup，来源 {owner.GetType().Name}");
+                    var separator = menu.Items.OfType<Separator>().Single();
+                    Check(separator.ActualHeight > 0 && VisualTreeHelper.GetChild(separator, 0) is Border line &&
+                          (line.Background as SolidColorBrush)?.Color == NeonPalette.BorderSubtle.Color &&
+                          PresentationSource.FromVisual(separator) != null,
+                        "弹出菜单内 Neon 分隔线实际布局和渲染");
+                    var entries = menu.Items.OfType<MenuItem>().ToArray();
+                    var headers = entries.Select(x => (string)x.Header).ToArray();
+                    string toggleHeader = item.Mod.Enabled ? "停用并保留" : "恢复启用";
+                    Check(headers.Contains("查看因果详情") && headers.Any(x => x.StartsWith(toggleHeader, StringComparison.Ordinal)) &&
+                          headers.Contains("打开所在目录") && headers.Contains("复制模组名称") && headers.Contains("复制 MOD ID") &&
+                          (item.HasUpdate ? headers.Contains("预览更新") : item.IsUnbound || headers.Contains("检查更新")) &&
+                          headers.Contains("复制选中文本") == ReferenceEquals(owner, name) &&
+                          entries.All(entry => entry.ActualHeight > 0 && PresentationSource.FromVisual(entry) != null),
+                        "真实弹出菜单包含全部适用动作，名称选区提供复制选中文本");
+                    var copy = entries.Single(x => Equals(x.Header, label));
+                    var peer = new System.Windows.Automation.Peers.MenuItemAutomationPeer(copy);
+                    ((System.Windows.Automation.Provider.IInvokeProvider)peer).Invoke();
+                    await Idle();
+                    Check(!menu.IsOpen && Clipboard.GetText() == expected &&
+                          AllText(view.ToastRackControl).Contains(expected),
+                        $"{label}写入剪贴板，显示 Toast 并关闭 Popup");
+                }
+
+                await OpenAndCopy(row, "复制模组名称", item.Mod.Name);
+                await OpenAndCopy(name, "复制 MOD ID", item.Mod.Id);
+                await OpenAndCopy(name, "复制选中文本", name.SelectedText);
+            }
+            finally
+            {
+                if (menu != null) menu.IsOpen = false;
+                if (previousClipboard != null) Clipboard.SetDataObject(previousClipboard, true);
+                else Clipboard.Clear();
+                view.ClearToasts();
+            }
+        }
+
         string ToggleState() => $"busy={busy} writing={transactionWriting} dirty={modInventoryDirty} " +
             $"activeNeonRequest={activeNeonRequest} pending={neonRescanPending} toast={AllText(view.ToastRackControl)}";
 
@@ -1607,10 +1702,13 @@ public partial class MainWindow
         probeCb.IsChecked = true;
         probeCb.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, probeCb));
         await Idle();
-        Check(view.IsBatchDockOpen && view.LoadRevealPillControl.Margin.Bottom > 50.0,
-            "批量操作栏浮出时自动抬高底部加载确认胶囊，避免二者重叠");
+        Check(view.IsBatchDockOpen && view.LoadRevealPillControl.Margin.Bottom > 50.0 &&
+              view.DeskContentControl.Margin.Bottom == 68,
+            "批量操作栏浮出时预留 68px，并抬高底部加载确认胶囊");
         view.ClearCheckedMods();
+        await Task.Delay(250);
         await Idle();
+        Check(view.DeskContentControl.Margin.Bottom == 0, "取消勾选并收起操作栏后恢复 0px");
 
         view.SelectMod("BaseLib");
         await Idle();

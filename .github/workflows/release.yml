@@ -214,10 +214,10 @@ jobs:
 
           $archive = "release-output/$($env:ASSET_NAME)"
           if ($env:IS_BETA -eq 'true') {
-            gh release create $tag -R $repo --target $env:TARGET_SHA --title $env:RELEASE_TITLE --notes-file $env:RELEASE_NOTES --prerelease --latest=false $archive 'release-output/校验信息.json'
+            gh release create $tag -R $repo --target $env:TARGET_SHA --title $env:RELEASE_TITLE --notes-file $env:RELEASE_NOTES --prerelease --latest=false $archive 'release-output/checksum.json'
           }
           else {
-            gh release create $tag -R $repo --target $env:TARGET_SHA --title $env:RELEASE_TITLE --notes-file $env:RELEASE_NOTES --latest $archive 'release-output/校验信息.json'
+            gh release create $tag -R $repo --target $env:TARGET_SHA --title $env:RELEASE_TITLE --notes-file $env:RELEASE_NOTES --latest $archive 'release-output/checksum.json'
           }
           if ($LASTEXITCODE -ne 0) {
             throw 'GitHub release creation failed.'
@@ -230,7 +230,7 @@ jobs:
           $asset = @($release.assets | Where-Object {
             $_.name -eq $env:ASSET_NAME -and $_.state -eq 'uploaded'
           })
-          $expected = (Get-Content 'release-output/校验信息.json' -Raw | ConvertFrom-Json).sha256
+          $expected = (Get-Content 'release-output/checksum.json' -Raw | ConvertFrom-Json).sha256
           if ($asset.Count -ne 1 -or $asset[0].digest -ne ('sha256:' + $expected)) {
             throw 'Uploaded asset checksum mismatch.'
           }

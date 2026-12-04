@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Directory,
     [Parameter(Mandatory=$true)][string]$InformationalVersion,
     [string]$SourceRoot=(Split-Path -Parent $PSScriptRoot),
-    [string]$ArchivePath=''
+    [string]$ArchivePath='',
+    [string]$ChecksumPath=''
 )
 $ErrorActionPreference='Stop'
 $Directory=[IO.Path]::GetFullPath($Directory)
@@ -67,5 +68,19 @@ if ($ArchivePath) {
         if ($seen.Count -ne $hashes.Count) { throw '发布 ZIP 缺少使用说明、许可证或快捷方式。' }
     }
     finally { $archive.Dispose() }
+}
+if ($ChecksumPath) {
+    if (!$ArchivePath -or [IO.Path]::GetFileName($ChecksumPath) -cne 'checksum.json') {
+        throw '校验附件必须命名为 checksum.json，并与发布 ZIP 一起验证。'
+    }
+    $zipFile=Get-Item -LiteralPath $ArchivePath
+    $checksum=Get-Content -LiteralPath $ChecksumPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($checksum.version -cne ($InformationalVersion -split '-')[0] -or
+        $checksum.informational_version -cne $InformationalVersion -or
+        $checksum.file_name -cne $zipFile.Name -or $checksum.bytes -ne $zipFile.Length -or
+        $checksum.sha256 -cne (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()) {
+        throw 'checksum.json 与发布 ZIP 不一致。'
+    }
+    Write-Output 'PASS checksum.json 文件名、版本、字节数及 SHA-256 校验。'
 }
 Write-Output 'PASS 整洁发布目录、使用说明、快捷方式及第三方许可证校验。'

@@ -208,7 +208,21 @@ public partial class App : Application
                 await ShutdownNeonCheckAsync(0);
                 return;
             }
-            if(e.Args.Contains("--capture-neon-toggle-repro")) { await window.CaptureNeonToggleReproAsync(e.Args[1],e.Args[2],e.Args.Contains("--record-only-trace")); await ShutdownNeonCheckAsync(0); return; }
+            if(e.Args.Contains("--capture-neon-toggle-repro"))
+            {
+                int cultureIndex = Array.IndexOf(e.Args, "--culture");
+                if (cultureIndex >= 0)
+                {
+                    var culture = System.Globalization.CultureInfo.GetCultureInfo(e.Args[cultureIndex + 1]);
+                    System.Globalization.CultureInfo.CurrentCulture = culture;
+                    System.Globalization.CultureInfo.CurrentUICulture = culture;
+                    System.Globalization.CultureInfo.DefaultThreadCurrentCulture = culture;
+                    System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = culture;
+                }
+                await window.CaptureNeonToggleReproAsync(e.Args[1],e.Args[2],e.Args.Contains("--record-only-trace"));
+                await ShutdownNeonCheckAsync(0);
+                return;
+            }
         }
         catch(Exception ex)
         {

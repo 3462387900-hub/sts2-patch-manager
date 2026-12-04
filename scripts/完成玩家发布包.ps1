@@ -19,7 +19,6 @@ $validator = Join-Path $PSScriptRoot '验证发布声明.ps1'
 & $validator -Directory $app -InformationalVersion $InformationalVersion
 & (Join-Path $PSScriptRoot '生成程序清单.ps1') -Directory $app
 & (Join-Path $PSScriptRoot '创建干净发布包.ps1') -ApplicationDirectory $app -ArchivePath $archive -Version $version
-& $validator -Directory $app -InformationalVersion $InformationalVersion -ArchivePath $archive
 $checksum = [ordered]@{
     version = $version
     informational_version = $InformationalVersion
@@ -27,4 +26,6 @@ $checksum = [ordered]@{
     bytes = (Get-Item -LiteralPath $archive).Length
     sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 }
-$checksum | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output '校验信息.json') -Encoding utf8
+$checksumPath = Join-Path $output 'checksum.json'
+[IO.File]::WriteAllText($checksumPath, ($checksum | ConvertTo-Json))
+& $validator -Directory $app -InformationalVersion $InformationalVersion -ArchivePath $archive -ChecksumPath $checksumPath

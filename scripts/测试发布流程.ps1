@@ -149,7 +149,23 @@ try{
         }
     }
     finally { $zip.Dispose() }
-    & $validator @validation -ArchivePath $archivePath
+    $checksumPath=Join-Path $tempRoot 'checksum.json'
+    $checksum=[ordered]@{
+        version=($validation.InformationalVersion -split '-')[0]
+        informational_version=$validation.InformationalVersion
+        file_name=[IO.Path]::GetFileName($archivePath)
+        bytes=(Get-Item -LiteralPath $archivePath).Length
+        sha256=(Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    [IO.File]::WriteAllText($checksumPath, ($checksum | ConvertTo-Json))
+    & $validator @validation -ArchivePath $archivePath -ChecksumPath $checksumPath
+    $checksum.sha256='0' * 64
+    [IO.File]::WriteAllText($checksumPath, ($checksum | ConvertTo-Json))
+    $rejected=$false
+    try { & $validator @validation -ArchivePath $archivePath -ChecksumPath $checksumPath }
+    catch { $rejected=$_.Exception.Message -match 'checksum.json 与发布 ZIP 不一致' }
+    if (!$rejected) { throw '发布校验接受了被篡改的 SHA-256。' }
+    Write-Output 'PASS checksum.json 篡改拒绝。'
 
     foreach ($name in '使用说明.md','00-启动尖塔修补站.exe','startup-error.txt') {
         $bad=Join-Path $package $name

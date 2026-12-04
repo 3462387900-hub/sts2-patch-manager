@@ -108,3 +108,5 @@ foreach ($mode in 'normal', 'drain', 'hold') {
     }
     "PASS $mode $proof (exit=$exitCode, residual=$residual)" | Tee-Object -FilePath (Join-Path $case 'result.txt')
 }
+# The two deliberate failures are retained as first-error.txt in the evidence.
+Remove-Item -LiteralPath $original

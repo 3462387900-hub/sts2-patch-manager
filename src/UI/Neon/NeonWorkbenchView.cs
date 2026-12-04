@@ -115,7 +115,7 @@ internal sealed partial class NeonWorkbenchView : Grid
     string activeTab = "workbench";
     string workbenchMode = "list"; // "list" | "deps"
     string activeFilter = "all";
-    string sortBy = "priority";
+    string sortBy = "name";
     bool depOnlyIssues = true;
     int depPage = 1;
     string? selectedModId;
@@ -195,7 +195,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         public required Border LeftBar;
         public required Grid ContentGrid;
         public required Border EmblemHost;
-        public required TextBlock NameText;
+        public required TextBox NameText;
         public required TextBlock IdText;
         public required StackPanel SubRow;
         public required ContentControl SignalsHost;
@@ -883,7 +883,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             Height = 30,
             MinWidth = 92,
-            ItemsSource = new[] { "问题优先", "名称 A–Z", "启用优先" },
+            ItemsSource = new[] { "名称 A–Z", "问题优先", "启用优先" },
             SelectedIndex = 0,
             FontFamily = NeonPalette.SansFont,
             FontSize = 12,
@@ -896,11 +896,9 @@ internal sealed partial class NeonWorkbenchView : Grid
         AutomationProperties.SetName(sortCombo, "排序方式");
         sortCombo.SelectionChanged += (_, _) =>
         {
-            sortBy = sortCombo.SelectedIndex switch { 1 => "name", 2 => "enabled", _ => "priority" };
-            bool pageChanged = neonModPage != 1;
-            neonModPage = 1;
+            sortBy = sortCombo.SelectedIndex switch { 1 => "priority", 2 => "enabled", _ => "name" };
             if (currentSnapshot != null)
-                RenderWorkbenchContent(preserveScroll: !pageChanged, animateSettle: true);
+                ChangeNeonModPage(1, animateSettle: true);
         };
         toolbarControls.Children.Add(sortCombo);
 
@@ -994,7 +992,7 @@ internal sealed partial class NeonWorkbenchView : Grid
 
         // ---- PERSISTENT SCROLL AREA + FLOATING BATCH DOCK ----
         var contentOverlayGrid = new Grid();
-        deskContentStack = new StackPanel { Margin = new Thickness(0, 0, 0, 68) };
+        deskContentStack = new StackPanel();
         deskScrollViewer = new ScrollViewer
         {
             Content = deskContentStack,
@@ -1002,6 +1000,11 @@ internal sealed partial class NeonWorkbenchView : Grid
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             CanContentScroll = false,
             Focusable = false
+        };
+        deskScrollViewer.ScrollChanged += (_, e) =>
+        {
+            if (e.VerticalChange > 0 || e.ViewportHeightChange != 0 || deskScrollViewer.ScrollableHeight == 0)
+                QueueNeonPageReveal();
         };
         NeonMotion.AttachSmoothWheelScroll(deskScrollViewer, this);
         contentOverlayGrid.Children.Add(deskScrollViewer);
@@ -1492,9 +1495,8 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             if (activeFilter == filterId) return;
             activeFilter = filterId;
-            neonModPage = 1;
             UpdateFilterPillVisuals(animatePill: true);
-            RenderWorkbenchContent(preserveScroll: false, animateSettle: true);
+            ChangeNeonModPage(1, animateSettle: true);
         };
         filterPillControls[filterId] = (btn, label, count);
         return btn;
@@ -1959,12 +1961,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         else
         {
             ClearVisualSortHold();
-            pinnedIds = deskContentStack.Children
-                .OfType<Border>()
-                .Select(b => b.Tag as string)
-                .Where(id => !string.IsNullOrWhiteSpace(id))
-                .Cast<string>()
-                .ToArray();
+            pinnedIds = neonFullPage.Select(r => r.Mod.Id).ToArray();
             if (pinnedIds.Length == 0 || !pinnedIds.Any(id => id.Equals(anchorModId, StringComparison.OrdinalIgnoreCase)))
                 return;
         }
@@ -2360,7 +2357,7 @@ internal sealed partial class NeonWorkbenchView : Grid
                         double rowBottom = rowTop + child.ActualHeight;
                         double viewTop = deskScrollViewer.VerticalOffset;
                         double topPad = 52.0;
-                        double bottomPad = batchDockOpenLogical ? 116.0 : 52.0;
+                        double bottomPad = 52.0 + deskContentStack.Margin.Bottom;
                         double viewBottom = viewTop + deskScrollViewer.ViewportHeight;
 
                         if (rowTop < viewTop + topPad)
@@ -3107,10 +3104,8 @@ internal sealed partial class NeonWorkbenchView : Grid
         searchPlaceholder.Visibility = hasQuery ? Visibility.Collapsed : Visibility.Visible;
         searchClearButton.Visibility = hasQuery ? Visibility.Visible : Visibility.Collapsed;
         searchKbdHint.Visibility = hasQuery ? Visibility.Collapsed : Visibility.Visible;
-        bool pageChanged = neonModPage != 1;
-        neonModPage = 1;
         depPage = 1;
-        RenderWorkbenchContent(preserveScroll: workbenchMode == "list" && !pageChanged);
+        ChangeNeonModPage(1, preserveScroll: workbenchMode == "list" && neonModPage == 1);
     }
 
     public void SwitchTab(string nextTab)
@@ -3133,6 +3128,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             secondaryTabHost.Visibility = Visibility.Collapsed;
             workbenchStage.Visibility = Visibility.Visible;
+            ChangeNeonModPage(neonModPage, preserveScroll: true);
             NeonMotion.FadeInTabContent(this, workbenchStage, () => myTabGen == tabAnimGeneration);
         }
         else
@@ -3536,10 +3532,21 @@ internal sealed partial class NeonWorkbenchView : Grid
         titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var nameTb = NeonWidgets.Text(row.Mod.Name, 13.5, row.Mod.Enabled ? NeonPalette.InkPrimary : NeonPalette.InkSecondary, FontWeights.SemiBold, ellipsis: true);
-        nameTb.MaxWidth = 340;
-        nameTb.ToolTip = row.Mod.Name;
-        nameTb.VerticalAlignment = VerticalAlignment.Bottom;
+        var separatorStyle = FindResource("NeonMenuSeparator");
+        outer.ContextMenu.Resources[typeof(Separator)] = separatorStyle;
+        // WPF replaces a menu Separator's implicit style with this resource key.
+        outer.ContextMenu.Resources[MenuItem.SeparatorStyleKey] = separatorStyle;
+        outer.ContextMenu.Resources[typeof(MenuItem)] = FindResource("NeonMenuItem");
+        var nameTb = new TextBox
+        {
+            Style = (Style)FindResource("NeonSelectableModName"),
+            Text = row.Mod.Name,
+            Foreground = row.Mod.Enabled ? NeonPalette.InkPrimary : NeonPalette.InkSecondary,
+            MaxWidth = 340,
+            ToolTip = row.Mod.Name,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            ContextMenu = outer.ContextMenu
+        };
         titleGrid.Children.Add(nameTb);
 
         var idTb = NeonWidgets.Text(row.Mod.Id, 11, NeonPalette.InkMuted, mono: true, ellipsis: true);
@@ -3681,7 +3688,26 @@ internal sealed partial class NeonWorkbenchView : Grid
         if (flightState != null && flightState.SlowHintShown)
             ApplySlowPendingBadge(row.Mod.Id, flightState);
 
-        outer.ContextMenuOpening += (_, _) => PopulateModRowContextMenu(outer.ContextMenu!, visual.CurrentRow);
+        bool FromName(RoutedEventArgs e) =>
+            e.OriginalSource is Visual source && (source == nameTb || nameTb.IsAncestorOf(source));
+
+        outer.ContextMenuOpening += (_, e) =>
+        {
+            if (!FromName(e))
+                PopulateModRowContextMenu(outer.ContextMenu!, visual.CurrentRow);
+        };
+        nameTb.ContextMenuOpening += (_, _) =>
+            PopulateModRowContextMenu(outer.ContextMenu!, visual.CurrentRow, nameTb.SelectedText);
+        outer.PreviewMouseRightButtonUp += (_, e) =>
+        {
+            bool onName = FromName(e);
+            var menu = outer.ContextMenu!;
+            PopulateModRowContextMenu(menu, visual.CurrentRow, onName ? nameTb.SelectedText : "");
+            menu.PlacementTarget = onName ? nameTb : outer;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            menu.IsOpen = true;
+            e.Handled = true;
+        };
         detailBtn.Click += (_, e) =>
         {
             e.Handled = true;
@@ -3741,14 +3767,14 @@ internal sealed partial class NeonWorkbenchView : Grid
         };
         outer.MouseLeftButtonDown += (_, e) =>
         {
-            if (e.Handled) return;
+            if (e.Handled || FromName(e)) return;
             NeonMotion.AnimateRowBackground(this, outer, NeonPalette.BgWell, 55);
             NeonMotion.NudgeHorizontal(this, contentGrid, 2.0, 55);
         };
         outer.MouseLeftButtonUp += (_, e) =>
         {
+            if (e.Handled || FromName(e)) return;
             NeonMotion.NudgeHorizontal(this, contentGrid, 0.0, 140);
-            if (e.Handled) return;
             var cur = visual.CurrentRow;
             NeonMotion.AnimateRowBackground(this, outer, outer.IsMouseOver
                 ? ComputeRowHoverBg(IsModSelected(cur.Mod.Id), cur.HasDanger)
@@ -3826,7 +3852,8 @@ internal sealed partial class NeonWorkbenchView : Grid
             visual.EmblemHost.Child = NeonWidgets.CreateCategoryEmblem(row.Category, emblemTone);
         }
 
-        visual.NameText.Text = row.Mod.Name;
+        if (visual.NameText.Text != row.Mod.Name)
+            visual.NameText.Text = row.Mod.Name;
         visual.NameText.ToolTip = row.Mod.Name;
         visual.NameText.Foreground = row.Mod.Enabled ? NeonPalette.InkPrimary : NeonPalette.InkSecondary;
         visual.IdText.Text = row.Mod.Id;
@@ -4628,10 +4655,9 @@ internal sealed partial class NeonWorkbenchView : Grid
     void ResetSearchAndFilters()
     {
         activeFilter = "all";
-        neonModPage = 1;
         if (searchBox.Text.Length > 0) searchBox.Text = "";
         UpdateFilterPillVisuals(animatePill: true);
-        RenderWorkbenchContent(preserveScroll: false, animateSettle: true);
+        ChangeNeonModPage(1, animateSettle: true);
     }
 
     void SelectAllVisibleMods()
@@ -4668,13 +4694,15 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             var visibleSet = visible.Select(r => r.Mod.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
             int hidden = checkedModFolders.Count(f => !visibleSet.Contains(f));
-            int onOtherPages = visible.Length > NeonModPageSize
-                ? visible.Count(r => checkedModFolders.Contains(r.Mod.Folder) && !neonPageRows.ContainsKey(r.Mod.Manifest))
-                : 0;
+            var pageFolders = neonFullPage.Select(r => r.Mod.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int onOtherPages = visible.Count(r => checkedModFolders.Contains(r.Mod.Folder) && !pageFolders.Contains(r.Mod.Folder));
+            int unrevealed = neonFullPage.Skip(neonRevealedCount)
+                .Count(r => visibleSet.Contains(r.Mod.Folder) && checkedModFolders.Contains(r.Mod.Folder));
             batchCountText.Text = $"已选 {totalChecked} 项";
             var parts = new List<string>();
             if (hidden > 0) parts.Add($"{hidden} 项当前被筛选隐藏");
             if (onOtherPages > 0) parts.Add($"{onOtherPages} 项位于其他页");
+            if (unrevealed > 0) parts.Add($"{unrevealed} 项本页尚未展开");
             if (parts.Count > 0)
             {
                 batchHiddenWarnText.Text = $"（含 {string.Join(" · ", parts)}）";
@@ -4688,6 +4716,8 @@ internal sealed partial class NeonWorkbenchView : Grid
         SetBatchDockVisible(show);
     }
 
+    const double NeonBatchDockClearance = 68;
+
     void SetBatchDockVisible(bool show)
     {
         if (show)
@@ -4699,6 +4729,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             batchDockClosing = false;
             batchDock.IsHitTestVisible = true;
             batchDock.Visibility = Visibility.Visible;
+            deskContentStack.Margin = new Thickness(0, 0, 0, NeonBatchDockClearance);
             loadRevealPill.Margin = new Thickness(0, 0, 0, 76);
             NeonMotion.ShowBatchDock(this, batchDock, retarget, () => myGen == batchDockAnimGeneration);
             NeonMotion.OffsetToastRack(this, toastRack, NeonMotion.ToastBatchLiftY);
@@ -4720,6 +4751,7 @@ internal sealed partial class NeonWorkbenchView : Grid
                 {
                     batchDockClosing = false;
                     batchDock.Visibility = Visibility.Collapsed;
+                    deskContentStack.Margin = new Thickness(0);
                     batchDock.IsHitTestVisible = true;
                 });
         }
@@ -4772,7 +4804,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         RequestLaunchGame?.Invoke();
     }
 
-    void PopulateModRowContextMenu(ContextMenu menu, NeonWorkbenchRow row)
+    void PopulateModRowContextMenu(ContextMenu menu, NeonWorkbenchRow row, string selectedText = "")
     {
         menu.Items.Clear();
 
@@ -4800,15 +4832,23 @@ internal sealed partial class NeonWorkbenchView : Grid
             menu.Items.Add(MakeItem("检查更新", () => RequestCheckModUpdate?.Invoke(row.Mod)));
 
         menu.Items.Add(MakeItem("打开所在目录", () => RequestOpenModFolder?.Invoke(row.Mod)));
-        menu.Items.Add(MakeItem("复制 MOD ID", () =>
+        if (selectedText.Length > 0)
+            menu.Items.Add(MakeItem("复制选中文本", () => Copy("选中文本", selectedText)));
+        menu.Items.Add(MakeItem("复制模组名称", () => Copy("模组名称", row.Mod.Name)));
+        menu.Items.Add(MakeItem("复制 MOD ID", () => Copy("MOD ID", row.Mod.Id)));
+
+        void Copy(string label, string text)
         {
             try
             {
-                Clipboard.SetText(row.Mod.Id);
-                ShowToast($"已复制 MOD ID：{row.Mod.Id}");
+                Clipboard.SetText(text);
+                ShowToast($"已复制{label}：{text}");
             }
-            catch { }
-        }));
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                ShowToast("剪贴板暂时不可用，请重试");
+            }
+        }
     }
 
     void OnPreviewKeyDown(object sender, KeyEventArgs e)

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Request,[Parameter(Mandatory=$true)][string]$RequestHash,[switch]$Recover,[switch]$TestMode,[int]$FailAfter=0,[switch]$RestartProbe,[switch]$FailStartup)
+﻿param([Parameter(Mandatory=$true)][string]$Request,[Parameter(Mandatory=$true)][string]$RequestHash,[switch]$Recover,[switch]$TestMode,[int]$FailAfter=0,[switch]$RestartProbe,[switch]$FailStartup)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $utf8=New-Object Text.UTF8Encoding($false)

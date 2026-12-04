@@ -445,12 +445,46 @@
     </Setter>
   </Style>
 
+  <Style x:Key="NeonSelectableModName" TargetType="TextBox">
+    <Setter Property="FontFamily" Value="{x:Static local:NeonPalette.SansFont}"/>
+    <Setter Property="FontSize" Value="13.5"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="IsReadOnly" Value="True"/>
+    <Setter Property="IsTabStop" Value="False"/>
+    <Setter Property="Cursor" Value="IBeam"/>
+    <Setter Property="SelectionBrush" Value="{x:Static local:NeonPalette.Sage}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TextBox">
+          <Border Background="{TemplateBinding Background}">
+            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <Style x:Key="NeonMenuSeparator" TargetType="Separator">
+    <Setter Property="OverridesDefaultStyle" Value="True"/>
+    <Setter Property="Margin" Value="8,3"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Separator">
+          <Border Height="1" Background="{x:Static local:NeonPalette.BorderSubtle}"/>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
   <Style x:Key="NeonContextMenu" TargetType="ContextMenu">
     <Setter Property="Background" Value="{x:Static local:NeonPalette.BgElevated}"/>
     <Setter Property="BorderBrush" Value="{x:Static local:NeonPalette.BorderMedium}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="Foreground" Value="{x:Static local:NeonPalette.InkPrimary}"/>
-    <Setter Property="ItemContainerStyle" Value="{StaticResource NeonMenuItem}"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ContextMenu">

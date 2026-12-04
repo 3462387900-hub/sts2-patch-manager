@@ -227,12 +227,21 @@ public partial class MainWindow
             proc.Refresh();
             Log(FormattableString.Invariant($"METRIC count={n} phase={phase} elapsed_ms={elapsed:F3} ui_sync_ms={ui:F3} dispatcher_max_late_ms={delay:F3} working_set_bytes={proc.WorkingSet64} private_bytes={proc.PrivateMemorySize64} managed_bytes={GC.GetTotalMemory(false)} realized_rows={view.NeonRealizedModRows} built_rows_total={view.NeonModRowBuildCount}"));
         }
+        static IEnumerable<T> FindVisualChildren<T>(DependencyObject root) where T : DependencyObject
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                if (child is T match) yield return match;
+                foreach (var nested in FindVisualChildren<T>(child)) yield return nested;
+            }
+        }
         int CountVisualRows(NeonWorkbenchView view) => view.DeskContentControl.Children
             .OfType<Border>().Count(b => b.Tag is string id && id.StartsWith("PerfMod", StringComparison.Ordinal));
         void Bound(NeonWorkbenchView view, int n, string phase) =>
             Check(CountVisualRows(view) == view.NeonRealizedModRows &&
                 CountVisualRows(view) <= NeonWorkbenchView.NeonModPageSize &&
-                CountVisualRows(view) < n, $"{n} {phase} actual WPF card count bounded to 40");
+                CountVisualRows(view) <= n, $"{n} {phase} actual WPF card count bounded to one 50-row page");
 
         string MakeRoot(int n)
         {
@@ -378,6 +387,54 @@ public partial class MainWindow
                 Check(NeonDependencyBuildCount == graphs, $"{n} equivalent inventory reuses dependency graph");
                 await LayoutAsync();
 
+                Check(CountVisualRows(view) == NeonWorkbenchView.NeonInitialModRows, $"{n} first page starts at exactly 20 rows");
+                if (n == 50)
+                {
+                    var scroll = view.DeskScrollControl;
+                    var firstCheck = FindVisualChildren<CheckBox>(original).Single();
+                    firstCheck.IsChecked = true;
+                    firstCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var selectAll = FindVisualChildren<Button>(view.BatchDockControl)
+                        .Single(b => Equals(b.Content, "全选当前筛选"));
+                    selectAll.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await LayoutAsync();
+                    for (int count = 30; count <= 50; count += 10)
+                    {
+                        double nearBottom = scroll.ScrollableHeight - 100;
+                        scroll.ScrollToVerticalOffset(nearBottom);
+                        await LayoutAsync();
+                        Check(CountVisualRows(view) == count && Math.Abs(scroll.VerticalOffset - nearBottom) < 2 &&
+                              ReferenceEquals(original, view.DeskContentControl.Children[0]),
+                            $"50 near-bottom scroll appends to {count} in place without moving the offset");
+                        Check(FindVisualChildren<CheckBox>(view.DeskContentControl).Count(b => b.IsChecked == true) == count,
+                            $"50 select all covers the {count} revealed rows, including newly appended rows");
+                    }
+                    view.ClearCheckedMods();
+                    view.ChangeNeonModPage(1);
+                    await LayoutAsync();
+                    view.FocusMod("PerfMod0045");
+                    await LayoutAsync();
+                    Check(view.SelectedModId == "PerfMod0045" && CountVisualRows(view) == 50 &&
+                          view.TryGetModRowToggleButton("PerfMod0045") != null && scroll.VerticalOffset > 0,
+                        "locating row 46 reveals its batch, selects it, and scrolls to it");
+                    view.CloseInspector();
+                    await Task.Delay(250);
+
+                    // A forced tall viewport is independent of the runner's physical monitor.
+                    scroll.Height = 1700;
+                    view.ChangeNeonModPage(1);
+                    UpdateLayout();
+                    Check(CountVisualRows(view) == 20 && scroll.ScrollableHeight == 0,
+                        "tall viewport starts with 20 rows and no scrollbar");
+                    await LayoutAsync();
+                    Check(CountVisualRows(view) > 20 && CountVisualRows(view) <= 50 &&
+                          (scroll.ScrollableHeight > 0 || CountVisualRows(view) == 50),
+                        "layout alone appends batches until the tall viewport can scroll or the page is full");
+                    scroll.ClearValue(FrameworkElement.HeightProperty);
+                    view.ChangeNeonModPage(1);
+                    await LayoutAsync();
+                }
+
                 const string selected = "PerfMod0010";
                 view.SelectMod(selected);
                 await LayoutAsync();
@@ -461,13 +518,21 @@ public partial class MainWindow
                     $"{n} real enable and clean refreshed inventory");
                 Check(view.SelectedModId == selected && view.SearchBoxControl.Text == "PerfGroup" &&
                     Math.Abs(sv.VerticalOffset - savedOffset) < 2, $"{n} enable retains selection, query and scroll");
-                view.ChangeNeonModPage(2);
-                await LayoutAsync();
-                Check(view.NeonCurrentModPage == 2 && view.SelectedModId == selected, $"{n} page navigation retains selected MOD identity");
-                Bound(view, n, "page two");
-                view.FocusMod(selected);
-                await LayoutAsync();
-                Check(view.NeonCurrentModPage == 1 && view.SelectedModId == selected, $"{n} locate jumps to correct page");
+                if (n > NeonWorkbenchView.NeonModPageSize)
+                {
+                    view.ChangeNeonModPage(2);
+                    await LayoutAsync();
+                    Check(view.NeonCurrentModPage == 2 && view.SelectedModId == selected &&
+                          CountVisualRows(view) == 20, $"{n} page two starts at 20 rows and retains selected MOD identity");
+                    Bound(view, n, "page two");
+                    view.FocusMod(selected);
+                    await LayoutAsync();
+                    Check(view.NeonCurrentModPage == 1 && view.SelectedModId == selected, $"{n} locate jumps to correct page");
+                }
+                else
+                {
+                    Check(view.NeonCurrentModPage == 1, "50 MODs fit on one page");
+                }
                 view.CloseInspector();
                 view.SearchBoxControl.Text = "";
                 await LayoutAsync();
