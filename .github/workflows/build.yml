@@ -23,13 +23,21 @@ jobs:
       - name: Verify packaging and fixture scripts in Windows PowerShell 5.1
         shell: powershell
         run: |
-          foreach ($script in Get-ChildItem -LiteralPath ./scripts -Filter '*.ps1' -File | Where-Object Name -ne '发布补丁源.ps1') {
+          $excluded = (-join ([char[]]@(0x53D1, 0x5E03, 0x8865, 0x4E01, 0x6E90))) + '.ps1'
+          if (!(Test-Path -LiteralPath (Join-Path ./scripts $excluded) -PathType Leaf)) { throw 'Expected excluded script is missing.' }
+          $parsed = 0
+          foreach ($script in Get-ChildItem -LiteralPath ./scripts -Filter '*.ps1' -File | Where-Object Name -ne $excluded) {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
             if ($errors.Count) { throw ($errors | Out-String) }
+            $parsed++
             Write-Output ("PASS Windows PowerShell 5.1 syntax: " + $script.Name)
           }
+          if ($parsed -lt 13) { throw "Expected at least 13 scripts, parsed $parsed." }
+          Write-Output "PASS parsed $parsed scripts in Windows PowerShell 5.1."
+          $fixtureHelper = Join-Path ./scripts ((-join ([char[]]@(0x521B, 0x5EFA, 0x9694, 0x79BB, 0x6837, 0x672C))) + '.ps1')
+          if (!(Test-Path -LiteralPath $fixtureHelper -PathType Leaf)) { throw 'Fixture helper is missing.' }
           $root = Join-Path $env:TEMP ("fixture-ps51-" + [Guid]::NewGuid().ToString("N"))
           $game = Join-Path $root "game"
           $sample = Join-Path $root "sample"
@@ -41,7 +49,7 @@ jobs:
             [IO.File]::WriteAllText((Join-Path $game "mods/test-mod.dll"), "test mod")
             [IO.File]::WriteAllText((Join-Path $game "data_sts2_windows_x86_64/test.dat"), "game data")
             [IO.File]::WriteAllText((Join-Path $game "saves/keep.dat"), "do not copy")
-            ./scripts/创建隔离样本.ps1 -GameRoot $game -OutputRoot $sample
+            & $fixtureHelper -GameRoot $game -OutputRoot $sample
             if (!(Test-Path -LiteralPath (Join-Path $sample ".spirepatch-fixture"))) { throw "Fixture marker missing." }
             if ((Get-Item -LiteralPath (Join-Path $sample "SlayTheSpire2.exe")).Length -ne 0) { throw "Fixture executable marker must be empty." }
             if (!(Test-Path -LiteralPath (Join-Path $sample "mods/test-mod.dll"))) { throw "MOD file missing." }

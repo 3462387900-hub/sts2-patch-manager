@@ -138,13 +138,19 @@ jobs:
       - name: Parse packaging scripts in Windows PowerShell 5.1
         shell: powershell
         run: |
-          foreach ($script in Get-ChildItem -LiteralPath ./scripts -Filter '*.ps1' -File | Where-Object Name -ne '发布补丁源.ps1') {
+          $excluded = (-join ([char[]]@(0x53D1, 0x5E03, 0x8865, 0x4E01, 0x6E90))) + '.ps1'
+          if (!(Test-Path -LiteralPath (Join-Path ./scripts $excluded) -PathType Leaf)) { throw 'Expected excluded script is missing.' }
+          $parsed = 0
+          foreach ($script in Get-ChildItem -LiteralPath ./scripts -Filter '*.ps1' -File | Where-Object Name -ne $excluded) {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
             if ($errors.Count) { throw ($errors | Out-String) }
+            $parsed++
             Write-Output ("PASS Windows PowerShell 5.1 syntax: " + $script.Name)
           }
+          if ($parsed -lt 13) { throw "Expected at least 13 scripts, parsed $parsed." }
+          Write-Output "PASS parsed $parsed scripts in Windows PowerShell 5.1."
 
       - name: Build and run isolated checks
         shell: pwsh
