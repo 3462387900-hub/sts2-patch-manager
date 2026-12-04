@@ -6,7 +6,28 @@ namespace SpirePatch;
 
 internal sealed partial class NeonWorkbenchView
 {
-    internal const int NeonModPageSize = 50;
+    public int ModPageSizeLimit { get; private set; }
+    public IReadOnlyList<int> AllowedModPageSizeLimits => NeonWorkbenchPreferencesStore.AllowedModPageSizeLimits;
+    public event Action<int>? ModPageSizeLimitChanged;
+
+    public void SetModPageSizeLimit(int limit, bool notifyHost = true)
+    {
+        limit = NeonWorkbenchPreferencesStore.NormalizeModPageSizeLimit(limit);
+        if (limit == ModPageSizeLimit) return;
+
+        int selectedIndex = -1;
+        if (selectedModId != null && currentSnapshot?.HasInventory == true)
+        {
+            var rows = NeonWorkbenchBuilder.FilterAndSort(currentSnapshot.AllRows, activeFilter, searchBox.Text, sortBy);
+            selectedIndex = Array.FindIndex(rows, row => row.Mod.Id.Equals(selectedModId, StringComparison.OrdinalIgnoreCase));
+        }
+        ModPageSizeLimit = limit;
+        modPageSizeCombo.SelectedItem = $"{limit}/页";
+        ChangeNeonModPage(selectedIndex < 0 ? neonModPage : selectedIndex / limit + 1);
+        if (selectedIndex >= 0 && workbenchMode == "list") ScrollModRowIntoView(selectedModId!);
+        if (notifyHost) ModPageSizeLimitChanged?.Invoke(limit);
+    }
+
     internal const int NeonInitialModRows = 20;
     const int NeonRevealBatchSize = 10;
     const double NeonRevealDistance = 180;
@@ -84,7 +105,7 @@ internal sealed partial class NeonWorkbenchView
     bool TryBuildPinnedVisualPage(NeonWorkbenchRow[] filtered, out NeonWorkbenchRow[] page, out int totalPages)
     {
         page = [];
-        totalPages = Math.Max(1, (filtered.Length + NeonModPageSize - 1) / NeonModPageSize);
+        totalPages = Math.Max(1, (filtered.Length + ModPageSizeLimit - 1) / ModPageSizeLimit);
         var hold = deferredVisualSortHold;
         if (hold == null || currentSnapshot == null)
             return false;
@@ -137,16 +158,16 @@ internal sealed partial class NeonWorkbenchView
         int pages;
         if (!TryBuildPinnedVisualPage(filtered, out page, out pages))
         {
-            pages = Math.Max(1, (filtered.Length + NeonModPageSize - 1) / NeonModPageSize);
+            pages = Math.Max(1, (filtered.Length + ModPageSizeLimit - 1) / ModPageSizeLimit);
             // If a selected row on the current page moves during sort/filter/toggle, keep it reachable.
             if (!neonExplicitPage && selectedModId != null &&
                 neonPageRows.Values.Any(x => x.Row.Mod.Id.Equals(selectedModId, StringComparison.OrdinalIgnoreCase)))
             {
                 int selectedIndex = Array.FindIndex(filtered, x => x.Mod.Id.Equals(selectedModId, StringComparison.OrdinalIgnoreCase));
-                if (selectedIndex >= 0) neonModPage = selectedIndex / NeonModPageSize + 1;
+                if (selectedIndex >= 0) neonModPage = selectedIndex / ModPageSizeLimit + 1;
             }
             neonModPage = Math.Clamp(neonModPage, 1, pages);
-            page = filtered.Skip((neonModPage - 1) * NeonModPageSize).Take(NeonModPageSize).ToArray();
+            page = filtered.Skip((neonModPage - 1) * ModPageSizeLimit).Take(ModPageSizeLimit).ToArray();
         }
         neonFullPage = page;
         neonFilteredRows = filtered;
@@ -225,7 +246,7 @@ internal sealed partial class NeonWorkbenchView
         {
             EnsureNeonPagePager();
             neonCurrentTotalPages = pages;
-            neonPageLabel!.Text = $"第 {neonModPage} / {pages} 页（每页 {NeonModPageSize} 项）";
+            neonPageLabel!.Text = $"第 {neonModPage} / {pages} 页（每页上限 {ModPageSizeLimit} 项）";
             neonPageFirst!.Visibility = pages > 2 ? Visibility.Visible : Visibility.Collapsed;
             neonPageLast!.Visibility = pages > 2 ? Visibility.Visible : Visibility.Collapsed;
             neonPageFirst.IsEnabled = neonModPage > 1;
@@ -375,8 +396,8 @@ internal sealed partial class NeonWorkbenchView
         var rows = neonFilteredRows;
         int index = Array.FindIndex(rows, r => r.Mod.Id.Equals(modId, StringComparison.OrdinalIgnoreCase));
         if (index < 0) return;
-        int page = index / NeonModPageSize + 1;
+        int page = index / ModPageSizeLimit + 1;
         if (page != neonModPage) ChangeNeonModPage(page);
-        AppendNeonPageRows(RevealCountForIndex(index % NeonModPageSize));
+        AppendNeonPageRows(RevealCountForIndex(index % ModPageSizeLimit));
     }
 }

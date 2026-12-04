@@ -244,6 +244,7 @@ public partial class MainWindow
                   view.WatcherBannerControl.Visibility == Visibility.Collapsed,
                 "基线初始状态下补丁健康有效且顶部过期提示横幅收起");
 
+            view.SetModPageSizeLimit(50, notifyHost: false);
             view.SetNeonPrioritySort();
             // Navigate to Page 2 under "问题优先" sort
             view.ChangeNeonModPage(2);

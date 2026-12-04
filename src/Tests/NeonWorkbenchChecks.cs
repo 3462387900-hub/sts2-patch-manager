@@ -602,6 +602,7 @@ public partial class MainWindow
                     Check(menu!.IsOpen && PresentationSource.FromVisual(menu) != null &&
                           ReferenceEquals(menu.PlacementTarget, owner),
                         $"右键路由实际打开独立 WPF Popup，来源 {owner.GetType().Name}");
+                    Check(!IsActive, $"菜单点击前宿主窗口未激活，来源 {owner.GetType().Name}");
                     var separator = menu.Items.OfType<Separator>().Single();
                     Check(separator.ActualHeight > 0 && VisualTreeHelper.GetChild(separator, 0) is Border line &&
                           (line.Background as SolidColorBrush)?.Color == NeonPalette.BorderSubtle.Color &&
@@ -619,10 +620,24 @@ public partial class MainWindow
                     var copy = entries.Single(x => Equals(x.Header, label));
                     var peer = new System.Windows.Automation.Peers.MenuItemAutomationPeer(copy);
                     ((System.Windows.Automation.Provider.IInvokeProvider)peer).Invoke();
-                    await Idle();
-                    Check(!menu.IsOpen && Clipboard.GetText() == expected &&
-                          AllText(view.ToastRackControl).Contains(expected),
-                        $"{label}写入剪贴板，显示 Toast 并关闭 Popup");
+                    await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                    if (menu.IsOpen) throw new InvalidOperationException($"执行{label}后 Popup 仍处于打开状态");
+                    string successMessage = $"已复制{label["复制".Length..].TrimStart()}：{expected}";
+                    const string clipboardBusy = "剪贴板暂时不可用";
+                    var deadline = System.Diagnostics.Stopwatch.StartNew();
+                    string toastText = AllText(view.ToastRackControl);
+                    while (!toastText.Contains(successMessage) && !toastText.Contains(clipboardBusy) &&
+                           deadline.Elapsed < TimeSpan.FromSeconds(10))
+                    {
+                        await Task.Delay(40);
+                        toastText = AllText(view.ToastRackControl);
+                    }
+                    bool clipboardMatches = Clipboard.GetText() == expected;
+                    bool toastMatches = toastText.Contains(successMessage);
+                    Check(!menu.IsOpen && clipboardMatches && toastMatches,
+                        $"{label}写入剪贴板，显示 Toast 并关闭 Popup " +
+                        $"（Popup.IsOpen={menu.IsOpen}，剪贴板匹配={clipboardMatches}，Toast 匹配={toastMatches}，" +
+                        $"剪贴板暂时不可用={toastText.Contains(clipboardBusy)}）");
                 }
 
                 await OpenAndCopy(row, "复制模组名称", item.Mod.Name);
@@ -1814,6 +1829,55 @@ public partial class MainWindow
             Width = savedWinW;
             Height = savedWinH;
             await Idle();
+        }
+
+        string preferences = Path.Combine(NeonDataRoot, "工作台偏好.json");
+        var selector = Descendants<ComboBox>(view).Single(c => AutomationProperties.GetName(c) == "每页显示上限");
+        Check(view.ModPageSizeLimit == 100 && Equals(selector.SelectedItem, "100/页") &&
+              view.AllowedModPageSizeLimits.SequenceEqual(new[] { 50, 100, 200, 300 }) &&
+              !File.Exists(preferences), "冷启动默认 100，单页也显示四档选择且不创建工作台偏好文件");
+
+        void CheckReload(int expected)
+        {
+            byte[] before = File.ReadAllBytes(preferences);
+            var restarted = CreateNeonWorkbenchView();
+            try
+            {
+                Check(restarted.ModPageSizeLimit == expected &&
+                      before.SequenceEqual(File.ReadAllBytes(preferences)),
+                    $"启动工厂重新装配工作台视图并恢复每页上限 {expected}，启动读取没有回写");
+            }
+            finally { restarted.ReleaseWorkbenchResources(); }
+        }
+
+        view.SetModPageSizeLimit(50);
+        var stored = JsonNode.Parse(File.ReadAllText(preferences))!;
+        Check(stored["schemaVersion"]?.GetValue<int>() == 1 && stored["modPageSizeLimit"]?.GetValue<int>() == 50 &&
+              Equals(selector.SelectedItem, "50/页"), "View 接口与下拉同步，并将 50 写入独立偏好文件");
+        CheckReload(50);
+        stored["futureOption"] = new JsonObject { ["density"] = "compact" };
+        File.WriteAllText(preferences, stored.ToJsonString());
+        selector.SelectedItem = "200/页";
+        stored = JsonNode.Parse(File.ReadAllText(preferences))!;
+        Check(view.ModPageSizeLimit == 200 && stored["modPageSizeLimit"]?.GetValue<int>() == 200 &&
+              stored["futureOption"]?["density"]?.GetValue<string>() == "compact",
+            "下拉变更到 200 即时保存，未知偏好字段原样保留");
+        CheckReload(200);
+        view.SetModPageSizeLimit(999, notifyHost: false);
+        Check(view.ModPageSizeLimit == 100 && Equals(selector.SelectedItem, "100/页") &&
+              NeonWorkbenchPreferencesStore.LoadModPageSizeLimit(NeonDataRoot) == 200 &&
+              !Directory.EnumerateFiles(NeonDataRoot, "*.tmp").Any(),
+            "非法 View 上限回退 100，禁用通知时保持磁盘上的 200，原子写后无临时文件");
+
+        string invalidRoot = Path.Combine(parent, "invalid-workbench-preferences");
+        Directory.CreateDirectory(invalidRoot);
+        foreach (string json in new[] { "{broken", "{}", """{"modPageSizeLimit":0}""",
+                     """{"modPageSizeLimit":-1}""", """{"modPageSizeLimit":999}""",
+                     """{"modPageSizeLimit":"50"}""" })
+        {
+            File.WriteAllText(Path.Combine(invalidRoot, "工作台偏好.json"), json);
+            Check(NeonWorkbenchPreferencesStore.LoadModPageSizeLimit(invalidRoot) == 100,
+                $"损坏或无效分页偏好安全回退 100（{json}）");
         }
 
         CloseModWatch();

@@ -309,11 +309,19 @@ public partial class MainWindow
         finally { transactionWriting = wasWriting; modFileWatcher.DeferQuietPeriod(); }
     }
 
+    NeonWorkbenchView CreateNeonWorkbenchView()
+    {
+        int pageSizeLimit = rememberEnvironment || neonFixtureDataRoot != null
+            ? NeonWorkbenchPreferencesStore.LoadModPageSizeLimit(NeonDataRoot)
+            : NeonWorkbenchPreferencesStore.DefaultModPageSizeLimit;
+        return new NeonWorkbenchView(ManagerUpdates.CurrentVersion, pageSizeLimit);
+    }
+
     void ShowNeonWorkbench()
     {
         if (neonWorkbenchView == null)
         {
-            neonWorkbenchView = new NeonWorkbenchView(ManagerUpdates.CurrentVersion);
+            neonWorkbenchView = CreateNeonWorkbenchView();
             WireNeonWorkbenchEvents(neonWorkbenchView);
         }
         Background = NeonPalette.BgGround;
@@ -331,6 +339,15 @@ public partial class MainWindow
 
     void WireNeonWorkbenchEvents(NeonWorkbenchView view)
     {
+        view.ModPageSizeLimitChanged += limit =>
+        {
+            if (!rememberEnvironment && neonFixtureDataRoot == null) return;
+            try { NeonWorkbenchPreferencesStore.SaveModPageSizeLimit(NeonDataRoot, limit); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                view.ShowToast("每页显示上限未能保存，重启后可能恢复原设置。", NeonTone.Amber);
+            }
+        };
         view.RequestChooseGameRoot += ChooseNeonGameFolder;
         view.RequestDiscoverGameRoots += () =>
         {

@@ -281,6 +281,7 @@ internal sealed partial class NeonWorkbenchView : Grid
     readonly Dictionary<string, (Button Btn, TextBlock Label, TextBlock Count)> filterPillControls = new(StringComparer.Ordinal);
     readonly TextBlock listSummaryMeta;
     readonly StackPanel neonTopPagerHost;
+    readonly ComboBox modPageSizeCombo;
     readonly Button neonTopPagePrev, neonTopPageNext;
     readonly ScrollViewer deskScrollViewer;
     readonly StackPanel deskContentStack;
@@ -406,8 +407,9 @@ internal sealed partial class NeonWorkbenchView : Grid
             ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    public NeonWorkbenchView(string appVersion)
+    public NeonWorkbenchView(string appVersion, int modPageSizeLimit = NeonWorkbenchPreferencesStore.DefaultModPageSizeLimit)
     {
+        ModPageSizeLimit = NeonWorkbenchPreferencesStore.NormalizeModPageSizeLimit(modPageSizeLimit);
         var neonResources = new ResourceDictionary
         {
             Source = new Uri("src/UI/Neon/NeonControlColors.xaml", UriKind.Relative)
@@ -983,6 +985,23 @@ internal sealed partial class NeonWorkbenchView : Grid
         };
         summaryRightHost.Children.Add(listSummaryMeta);
         summaryRightHost.Children.Add(neonTopPagerHost);
+        modPageSizeCombo = new ComboBox
+        {
+            Height = 28,
+            MinWidth = 66,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+            ItemsSource = AllowedModPageSizeLimits.Select(limit => $"{limit}/页").ToArray(),
+            SelectedItem = $"{ModPageSizeLimit}/页"
+        };
+        AutomationProperties.SetName(modPageSizeCombo, "每页显示上限");
+        modPageSizeCombo.SelectionChanged += (_, _) =>
+        {
+            if (modPageSizeCombo.SelectedIndex >= 0)
+                SetModPageSizeLimit(AllowedModPageSizeLimits[modPageSizeCombo.SelectedIndex]);
+        };
+        summaryRightHost.Children.Add(modPageSizeCombo);
         Grid.SetColumn(summaryRightHost, 1);
         filterStrip.Children.Add(summaryRightHost);
 
@@ -1386,7 +1405,10 @@ internal sealed partial class NeonWorkbenchView : Grid
     void ApplyNeonComboStyle()
     {
         if (TryFindResource("NeonComboBox") is Style comboStyle)
+        {
             sortCombo.Style = comboStyle;
+            modPageSizeCombo.Style = comboStyle;
+        }
     }
 
     Button BuildNavTab(string tabId, string labelText, UIElement? signalBadge)
@@ -3128,7 +3150,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             secondaryTabHost.Visibility = Visibility.Collapsed;
             workbenchStage.Visibility = Visibility.Visible;
-            ChangeNeonModPage(neonModPage, preserveScroll: true);
+            if (workbenchMode == "list") QueueNeonPageReveal(onlyIfNoScrollbar: true);
             NeonMotion.FadeInTabContent(this, workbenchStage, () => myTabGen == tabAnimGeneration);
         }
         else
@@ -4811,7 +4833,11 @@ internal sealed partial class NeonWorkbenchView : Grid
         MenuItem MakeItem(string header, Action onClick, bool enabled = true)
         {
             var item = new MenuItem { Header = header, IsEnabled = enabled };
-            if (enabled) item.Click += (_, _) => onClick();
+            if (enabled) item.Click += (_, _) =>
+            {
+                menu.IsOpen = false;
+                onClick();
+            };
             return item;
         }
 
@@ -4837,16 +4863,28 @@ internal sealed partial class NeonWorkbenchView : Grid
         menu.Items.Add(MakeItem("复制模组名称", () => Copy("模组名称", row.Mod.Name)));
         menu.Items.Add(MakeItem("复制 MOD ID", () => Copy("MOD ID", row.Mod.Id)));
 
-        void Copy(string label, string text)
+        async void Copy(string label, string text)
         {
-            try
+            var data = new DataObject(DataFormats.UnicodeText, text);
+            const int attempts = 3;
+            for (int attempt = 1; attempt <= attempts; attempt++)
             {
-                Clipboard.SetText(text);
-                ShowToast($"已复制{label}：{text}");
-            }
-            catch (System.Runtime.InteropServices.ExternalException)
-            {
-                ShowToast("剪贴板暂时不可用，请重试");
+                try
+                {
+                    if (!Clipboard.IsCurrent(data)) Clipboard.SetDataObject(data, copy: false);
+                    // Retry persistence without replacing clipboard data that this copy already set.
+                    Clipboard.Flush();
+                    ShowToast($"已复制{label}：{text}");
+                    return;
+                }
+                catch (System.Runtime.InteropServices.ExternalException) when (attempt < attempts)
+                {
+                    await Task.Delay(80);
+                }
+                catch (System.Runtime.InteropServices.ExternalException)
+                {
+                    ShowToast("剪贴板暂时不可用，请重试");
+                }
             }
         }
     }
