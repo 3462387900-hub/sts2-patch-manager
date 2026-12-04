@@ -1,18 +1,18 @@
 {
-  "tag_name": "v0.14.7-beta.1",
   "draft": false,
   "prerelease": true,
-  "body": "# 尖塔修补站 v0.14.7 Beta 1 · 整洁发布目录\r\n\r\n**这是 GitHub Pre-release 测试版，不是正式稳定版。** 本版继续用于验收 PR39 的 ATLAS 原生 WPF 工作台，并首次采用整洁型玩家发布目录。\r\n\r\n## 本版变化\r\n\r\n- 新增中文 Windows 快捷方式 `00-启动尖塔修补站.lnk`，目标为同目录的原始 `SpirePatch.exe`；不再复制第二份 EXE，避免从副本启动时自更新尝试替换正在运行的程序入口。\r\n- 将使用说明、发布指南、补丁发布指南、本版更新内容、鸣谢与第三方说明集中放入 `使用说明/`。\r\n- 第三方许可证文件集中保留在 `third_party/`。\r\n- DLL、.NET 运行时、程序配置入口及必要依赖继续留在程序根目录；没有强行移动运行文件。\r\n- 配置、缓存、日志及游戏 MOD 数据继续使用原有位置，不因目录整理而迁移或清理。\r\n- 发布清单包含快捷方式和整理后的文档路径；自动更新继续使用文件清单、SHA-256、备份和回滚机制。\r\n- 自更新前检查当前进程是否由规范的 `SpirePatch.exe` 启动。旧式重命名 EXE 副本不再作为自更新入口。\r\n\r\n## 从 v0.14.6 Beta 1 更新（重要）\r\n\r\n如果当前使用的是 v0.14.6 Beta 1：\r\n\r\n1. 先完全退出管理器。\r\n2. 从原目录直接运行 `SpirePatch.exe`，不要使用旧式 `00-启动尖塔修补站.exe` 副本启动。\r\n3. 在管理器中选择「测试版 Beta」并检查更新。\r\n4. 更新完成后，新目录会使用 `00-启动尖塔修补站.lnk`；原有设置、缓存和游戏 MOD 文件应保持不变。\r\n\r\n若旧式入口已被固定到任务栏，请更新后改为固定新的中文快捷方式。\r\n\r\n## 下载与验证\r\n\r\n- 测试前备份管理器目录、游戏 `mods` 与独立修复补丁。\r\n- 建议先解压到新目录确认启动入口、文档位置和程序更新，再进行实际 MOD 操作。\r\n- Windows CI 覆盖原生 WPF 构建、隔离测试、PowerShell 5.1、发布 ZIP 清理和中文快捷方式检查；这不替代真实电脑上的 DPI、显示器、MOD 数量与下载回滚验收。\r\n- PR39 仍保持 Draft；本 Beta 不改变稳定版 `manager-update.json`，只更新测试版 Beta 通道。\r\n\r\n问题反馈请提供版本、Windows 分辨率/DPI、MOD 数量、复现步骤及脱敏截图。实机验收清单见 `docs/ATLAS-PR39-实机验收与回退.md`。\r\n",
-  "published_at": "2026-11-09T15:55:06Z",
-  "html_url": "https://github.com/3462387900-hub/sts2-patch-manager/releases/tag/v0.14.7-beta.1",
+  "tag_name": "v0.14.8-beta.1",
+  "body": "# 尖塔修补站 v0.14.8 Beta 1\r\n\r\n- Neon 成为唯一界面。Classic、Workspace 和设置中的旧界面切换入口已移除。沿用旧界面偏好的安装也会直接打开 Neon。\r\n- 程序更新按受管文件清单替换程序文件。现有 `数据/`、游戏目录绑定、启用的 MOD、停用保留区、补丁备份与环境快照保留在原位置。更新后可在 Neon 中核对这些内容。\r\n- Windows ZIP 提供同目录启动快捷方式 `00-启动尖塔修补站.lnk`，也可直接运行 `SpirePatch.exe`。文档集中在 `使用说明/`，第三方许可证位于 `third_party/`。\r\n\r\n## 安装和升级\r\n\r\n退出游戏与修补站，先备份原程序和完整 `数据/`，以及游戏目录中的 MOD、停用区、补丁备份和快照。校验 ZIP 的 SHA-256 后完整解压。该版本在测试版通道分发。\r\n\r\n## 原地回退\r\n\r\n1. 退出游戏和修补站。保留当前程序目录的完整备份及原来的游戏目录。\r\n2. 使用升级前保存的 v0.14.3 程序副本，或完整解压已校验的 v0.14.3 稳定包。阶段验收也可使用提交 `23f2019` 构建的回退包。\r\n3. 按当前的 `manager-files.json` 清单移走新版受管程序文件及清单本身，保留 `数据/` 和自有文件。把旧包的完整程序内容放回原安装目录，包含旧包的 `manager-files.json`。保持原游戏目录、MOD、停用区、补丁备份和快照在原位置。\r\n4. 启动旧版 `SpirePatch.exe`，核对游戏绑定和 MOD 状态。若需要恢复旧版界面偏好，从升级前的备份中恢复 `数据/界面主题.json`。\r\n",
+  "published_at": "2026-12-04T16:04:44Z",
+  "html_url": "https://github.com/3462387900-hub/sts2-patch-manager/releases/tag/v0.14.8-beta.1",
   "assets": [
     {
-      "name": "SpirePatch-v0.14.7-beta.1-win-x64.zip",
+      "name": "SpirePatch-v0.14.8-beta.1-win-x64.zip",
       "state": "uploaded",
-      "size": 64954620,
-      "digest": "sha256:4e409cfd091fc6edae7b4346071fde4a0264d7aaefba595c379fcf20b907e49d",
-      "browser_download_url": "https://github.com/3462387900-hub/sts2-patch-manager/releases/download/v0.14.7-beta.1/SpirePatch-v0.14.7-beta.1-win-x64.zip",
-      "url": "https://api.github.com/repos/3462387900-hub/sts2-patch-manager/releases/assets/728050742"
+      "size": 65856185,
+      "digest": "sha256:734e44c0ab6850d5010e36169afd4b6706e49b17b2bbeb23109d84a9b0eb4323",
+      "browser_download_url": "https://github.com/3462387900-hub/sts2-patch-manager/releases/download/v0.14.8-beta.1/SpirePatch-v0.14.8-beta.1-win-x64.zip",
+      "url": "https://api.github.com/repos/3462387900-hub/sts2-patch-manager/releases/assets/832886973"
     }
   ]
 }
