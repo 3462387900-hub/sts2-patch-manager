@@ -504,6 +504,29 @@ public partial class MainWindow
     {
         string root = await SetupNeonIsolatedFixtureAsync(parent);
 
+        // Give seed names the same sort band under en-US and zh-CN before adding the A/Z rows.
+        var patchFolders = ModManager.Scan(root).Mods.Where(ModPresentation.IsIndependentPatch)
+            .Select(mod => mod.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string dir in Directory.EnumerateDirectories(Path.Combine(root, "mods")))
+        {
+            string id = Path.GetFileName(dir);
+            if (id.Equals(PatchOrganizer.CollectionName, StringComparison.OrdinalIgnoreCase) || patchFolders.Contains(dir))
+                continue;
+
+            string manifestPath = Path.Combine(dir, id + ".json");
+            if (!File.Exists(manifestPath))
+                continue;
+
+            var manifest = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+            string? name = manifest["name"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(name) || char.IsAsciiLetter(name[0]))
+                continue;
+
+            manifest["name"] = "M_" + name;
+            File.WriteAllText(manifestPath,
+                manifest.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        }
+
         void WriteExtraLeafMod(string id, string name, string version)
         {
             string dir = Path.Combine(root, "mods", id);
