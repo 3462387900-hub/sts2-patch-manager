@@ -423,6 +423,7 @@ public partial class MainWindow
             // Reproduce a delayed native notification between reading the files and
             // publishing the new inventory. Only the fixture file timestamp changes.
             int postWriteScans = 0;
+            bool queuedRescan = false;
             string payload = Path.Combine(root, "mods", enableSelectedId, enableSelectedId + ".dll");
             var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnPayloadChange(object? sender, ModFileChangeEventArgs e)
@@ -433,7 +434,8 @@ public partial class MainWindow
             neonTestScanOverride = scanRoot =>
             {
                 var inventory = ModManager.Scan(scanRoot);
-                if (scanRoot == root && transactionWriting && Interlocked.Increment(ref postWriteScans) == 1)
+                if (scanRoot != root) return inventory;
+                if (Interlocked.Increment(ref postWriteScans) == 1)
                 {
                     modFileWatcher.ChangeDetected += OnPayloadChange;
                     try
@@ -444,6 +446,8 @@ public partial class MainWindow
                     }
                     finally { modFileWatcher.ChangeDetected -= OnPayloadChange; }
                 }
+                else if (activeNeonRequest != null && modInventoryDirty)
+                    queuedRescan = true;
                 return inventory;
             };
             List<ToggleTraceEvent> s3Events;
@@ -465,7 +469,7 @@ public partial class MainWindow
                   string.Equals(view.SelectedModId, enableSelectedId, StringComparison.OrdinalIgnoreCase),
                 $"场景3（选中第2页项启用跨页至第1页）仅播放 1 次果冻动画（实际 {s3Flips} 次）且延后安全跟进到第 1 页");
 
-            Check(notified.Task.IsCompletedSuccessfully && postWriteScans >= 2 &&
+            Check(notified.Task.IsCompletedSuccessfully && queuedRescan && postWriteScans >= 2 &&
                   view.CurrentSnapshot is { ModInventoryDirty: false } refreshed &&
                   refreshed.AllRows.Single(r => r.Mod.Id == enableSelectedId).Mod.Enabled &&
                   await IsEnabledOnDiskAsync(enableSelectedId),

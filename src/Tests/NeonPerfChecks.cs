@@ -189,6 +189,18 @@ public partial class MainWindow
                 () => Directory.Delete(disabled, recursive: true));
         }
 
+        // The fixture parks background work for the stale-projection probes.
+        // Include a real queued rescan in toggle latency if the move invalidated
+        // its own inventory read. Do not replace the scan or reset dirty flags.
+        async Task FinishToggleAsync(Task toggle)
+        {
+            await toggle;
+            if (!modInventoryDirty || !neonRescanPending) return;
+            neonTestHoldRescan = false;
+            try { await DrainNeonWorkAsync(); }
+            finally { neonTestHoldRescan = true; }
+        }
+
         async Task LayoutAsync()
         {
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
@@ -510,7 +522,7 @@ public partial class MainWindow
                 ui.Restart();
                 var toggle = NeonDirectToggleModAsync(view.CurrentSnapshot.AllRows.Single(x => x.Mod.Id == selected).Mod, selected);
                 ui.Stop();
-                await toggle;
+                await FinishToggleAsync(toggle);
                 await LayoutAsync();
                 drawTimer.Restart();
                 Draw(view);
@@ -532,7 +544,7 @@ public partial class MainWindow
                 var enableSnapshot = view.CurrentSnapshot ?? throw new InvalidOperationException("Missing snapshot before enable.");
                 var enable = NeonDirectToggleModAsync(enableSnapshot.AllRows.Single(x => x.Mod.Id == selected).Mod, selected);
                 ui.Stop();
-                await enable;
+                await FinishToggleAsync(enable);
                 await LayoutAsync();
                 drawTimer.Restart();
                 Draw(view);

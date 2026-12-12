@@ -61,13 +61,6 @@ public partial class MainWindow
 
     bool NeonTryPublishInventory(NeonScanStamp stamp, ModInventory inventory, Action? publishOtherScanState = null)
     {
-        if (NeonCommitInventoryIfCurrent(stamp, inventory, publishOtherScanState)) return true;
-        NeonRejectStaleScan(stamp);
-        return false;
-    }
-
-    bool NeonCommitInventoryIfCurrent(NeonScanStamp stamp, ModInventory inventory, Action? publishOtherScanState = null)
-    {
         bool published = false;
         if (NeonScanStampCurrent(stamp))
         {
@@ -83,6 +76,7 @@ public partial class MainWindow
                 published = true;
             });
         }
+        if (!published) NeonRejectStaleScan(stamp);
         return published;
     }
 
@@ -1846,29 +1840,13 @@ public partial class MainWindow
 
         // Stage 2: Post-apply rescan in its OWN try/catch so Scan failure NEVER masquerades as Apply failure!
         var postApplyStamp = NeonCaptureScanStamp(plan.Root);
+        bool published;
         try
         {
-            // A move can deliver its last watcher notification during the scan.
-            // Keep the knob pinned and retry the read once, never the file move.
-            for (int attempt = 0; ; attempt++)
-            {
-                var inventory = await Task.Run(() => neonTestScanOverride != null
-                    ? neonTestScanOverride(plan.Root)
-                    : ModManager.Scan(plan.Root, NeonDataRoot));
-                if (NeonCommitInventoryIfCurrent(postApplyStamp, inventory))
-                {
-                    if (!inventory.Mods.Any(m => m.Id.Equals(current.Id, StringComparison.OrdinalIgnoreCase) && m.Enabled == enable))
-                        throw new InvalidOperationException("启停后的清单与预期状态不一致，请重新核验。");
-                    break;
-                }
-                if (attempt != 0 || neonWindowClosing || !SameNeonSession(postApplyStamp) ||
-                    !string.Equals(modFileWatcher.CurrentRoot, plan.Root, StringComparison.OrdinalIgnoreCase))
-                {
-                    NeonRejectStaleScan(postApplyStamp);
-                    throw new InvalidOperationException("扫描期间目录或文件监测世代变化，已安排重新扫描。");
-                }
-                postApplyStamp = NeonCaptureScanStamp(plan.Root);
-            }
+            var freshInventory = await Task.Run(() => neonTestScanOverride != null
+                ? neonTestScanOverride(plan.Root)
+                : ModManager.Scan(plan.Root, NeonDataRoot));
+            published = NeonTryPublishInventory(postApplyStamp, freshInventory);
         }
         catch (Exception scanEx)
         {
@@ -1905,23 +1883,34 @@ public partial class MainWindow
             return;
         }
 
-        // Both Apply and Scan succeeded!
-        // Keep in-flight ownership alive until RefreshNeonWorkbenchAsync commits the updated snapshot,
-        // so intermediate withdrawals or rescan ticks never reset the knob or double-play the flip.
+        // Apply succeeded. Keep the knob at its committed position while the
+        // normal scan queue replaces a stale inventory. Never repeat the move.
+        if (neonWindowClosing || !SameNeonSession(postApplyStamp))
+        {
+            transactionWriting = false;
+            busy = false;
+            return;
+        }
+        neonWorkbenchView.MarkInFlightToggleApplied(current.Id, enable);
+        transactionWriting = false;
         modStatus = current.Name + (enable ? " 已恢复启用。" : " 已停用，文件已完整保留。");
         RecordNeonActivity("toggle", enable ? $"恢复启用了「{current.Name}」。" : $"停用并保留了「{current.Name}」。");
-        neonWorkbenchView.MarkInFlightToggleApplied(current.Id, enable, clearInlineStatus: true);
-        transactionWriting = false;
 
-        // Keep the operation busy until the post-write view is committed, so another
-        // write or theme switch cannot steal this receipt during the new await.
-        bool projectionReady;
-        try { projectionReady = await RefreshNeonWorkbenchAsync(preserveViewport: true); }
-        finally { busy = false; NeonSchedulePendingRescan(); }
-        if (!projectionReady || !NeonRootMatches(root) || modInventoryDirty ||
-            neonWorkbenchView.CurrentSnapshot?.ModInventoryDirty != false)
+        if (!published)
         {
-            if (NeonRootMatches(root))
+            // NeonTryPublishInventory has rejected the read and queued a rescan.
+            // Its guarded projection will release the toggle when the row matches.
+            busy = false;
+            await DrainNeonWorkAsync();
+            if (!SameNeonSession(postApplyStamp) || neonWindowClosing || modInventoryDirty) return;
+        }
+        else
+        {
+            bool projectionReady;
+            try { projectionReady = await RefreshNeonWorkbenchAsync(preserveViewport: true); }
+            finally { busy = false; NeonSchedulePendingRescan(); }
+            if (!SameNeonSession(postApplyStamp) || neonWindowClosing) return;
+            if (!projectionReady || modInventoryDirty || neonWorkbenchView.CurrentSnapshot?.ModInventoryDirty != false)
             {
                 const string message = "文件启停已完成，但后续界面刷新未完成，请手动刷新。";
                 neonWorkbenchView.CompleteInFlightToggle(current.Id, clearInlineStatus: false);
@@ -1929,18 +1918,20 @@ public partial class MainWindow
                     new NeonInlineToggleStatus(current.Id, current.Name, enable,
                         NeonInlineTogglePhase.AppliedScanFailed, message, message), rerender: true);
                 neonWorkbenchView.ShowToast(message, NeonTone.Amber);
+                return;
             }
-            return;
         }
+        if (neonWorkbenchView.CurrentSnapshot is not { ModInventoryDirty: false } committed ||
+            !committed.AllRows.Any(r => r.Mod.Id.Equals(current.Id, StringComparison.OrdinalIgnoreCase) && r.Mod.Enabled == enable))
+            return;
 
         // Moment 3: attach honest, persistent in-place confirmation receipts right where the player was looking
-        var postSnap = neonWorkbenchView.CurrentSnapshot;
         var clearedShortNames = new List<string>();
-        if (enable && postSnap != null)
+        if (enable)
         {
             foreach (string depId in affectedDependentIds)
             {
-                var depAfter = postSnap.AllRows.FirstOrDefault(r => r.Mod.Id.Equals(depId, StringComparison.OrdinalIgnoreCase));
+                var depAfter = committed.AllRows.FirstOrDefault(r => r.Mod.Id.Equals(depId, StringComparison.OrdinalIgnoreCase));
                 if (depAfter != null && depAfter.OwnDisabledPrereq == null)
                 {
                     string shortDep = NeonWidgets.ShortDisplayName(depAfter.Mod.Name);
