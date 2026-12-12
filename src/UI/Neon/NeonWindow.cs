@@ -61,6 +61,13 @@ public partial class MainWindow
 
     bool NeonTryPublishInventory(NeonScanStamp stamp, ModInventory inventory, Action? publishOtherScanState = null)
     {
+        if (NeonCommitInventoryIfCurrent(stamp, inventory, publishOtherScanState)) return true;
+        NeonRejectStaleScan(stamp);
+        return false;
+    }
+
+    bool NeonCommitInventoryIfCurrent(NeonScanStamp stamp, ModInventory inventory, Action? publishOtherScanState = null)
+    {
         bool published = false;
         if (NeonScanStampCurrent(stamp))
         {
@@ -76,7 +83,6 @@ public partial class MainWindow
                 published = true;
             });
         }
-        if (!published) NeonRejectStaleScan(stamp);
         return published;
     }
 
@@ -1840,14 +1846,29 @@ public partial class MainWindow
 
         // Stage 2: Post-apply rescan in its OWN try/catch so Scan failure NEVER masquerades as Apply failure!
         var postApplyStamp = NeonCaptureScanStamp(plan.Root);
-        ModInventory freshInventory;
         try
         {
-            freshInventory = await Task.Run(() => neonTestScanOverride != null
-                ? neonTestScanOverride(plan.Root)
-                : ModManager.Scan(plan.Root, NeonDataRoot));
-            if (!NeonTryPublishInventory(postApplyStamp, freshInventory))
-                throw new InvalidOperationException("扫描期间目录或文件监测世代变化，已安排重新扫描。");
+            // A move can deliver its last watcher notification during the scan.
+            // Keep the knob pinned and retry the read once, never the file move.
+            for (int attempt = 0; ; attempt++)
+            {
+                var inventory = await Task.Run(() => neonTestScanOverride != null
+                    ? neonTestScanOverride(plan.Root)
+                    : ModManager.Scan(plan.Root, NeonDataRoot));
+                if (NeonCommitInventoryIfCurrent(postApplyStamp, inventory))
+                {
+                    if (!inventory.Mods.Any(m => m.Id.Equals(current.Id, StringComparison.OrdinalIgnoreCase) && m.Enabled == enable))
+                        throw new InvalidOperationException("启停后的清单与预期状态不一致，请重新核验。");
+                    break;
+                }
+                if (attempt != 0 || neonWindowClosing || !SameNeonSession(postApplyStamp) ||
+                    !string.Equals(modFileWatcher.CurrentRoot, plan.Root, StringComparison.OrdinalIgnoreCase))
+                {
+                    NeonRejectStaleScan(postApplyStamp);
+                    throw new InvalidOperationException("扫描期间目录或文件监测世代变化，已安排重新扫描。");
+                }
+                postApplyStamp = NeonCaptureScanStamp(plan.Root);
+            }
         }
         catch (Exception scanEx)
         {

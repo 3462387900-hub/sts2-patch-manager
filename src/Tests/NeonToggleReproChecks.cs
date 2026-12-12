@@ -420,13 +420,39 @@ public partial class MainWindow
             view.SelectMod(enableSelectedId);
             await Idle();
 
-            var (s3Events, _) = await RunTracedClickAsync(
-                "S3_Page2_Enable_Selected_CrossPage",
-                enableSelectedId,
-                observeMs: 920,
-                simulateMouseLeaveOnShift: false,
-                frameSink: null,
-                captureScale: traceScale);
+            // Reproduce a delayed native notification between reading the files and
+            // publishing the new inventory. Only the fixture file timestamp changes.
+            int postWriteScans = 0;
+            string payload = Path.Combine(root, "mods", enableSelectedId, enableSelectedId + ".dll");
+            var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnPayloadChange(object? sender, ModFileChangeEventArgs e)
+            {
+                if (string.Equals(e.ChangedPath, payload, StringComparison.OrdinalIgnoreCase))
+                    notified.TrySetResult();
+            }
+            neonTestScanOverride = scanRoot =>
+            {
+                var inventory = ModManager.Scan(scanRoot);
+                if (scanRoot == root && transactionWriting && Interlocked.Increment(ref postWriteScans) == 1)
+                {
+                    modFileWatcher.ChangeDetected += OnPayloadChange;
+                    try
+                    {
+                        File.SetLastWriteTimeUtc(payload, File.GetLastWriteTimeUtc(payload).AddMinutes(-1));
+                        if (!notified.Task.Wait(TimeSpan.FromSeconds(5)))
+                            throw new TimeoutException("Missing fixture timestamp notification.");
+                    }
+                    finally { modFileWatcher.ChangeDetected -= OnPayloadChange; }
+                }
+                return inventory;
+            };
+            List<ToggleTraceEvent> s3Events;
+            try
+            {
+                (s3Events, _) = await RunTracedClickAsync(
+                    "S3_Page2_Enable_Selected_CrossPage", enableSelectedId, 920, false, captureScale: traceScale);
+            }
+            finally { neonTestScanOverride = null; }
 
             int s3Flips = s3Events.Count(e => e.Kind == "jelly:flip");
             double s3FirstFlipMs = s3Events.FirstOrDefault(e => e.Kind == "jelly:flip")?.Ms / traceScale ?? -1;
@@ -438,6 +464,12 @@ public partial class MainWindow
             Check(s3Flips == 1 && s3MidDetach == 0 && view.NeonCurrentModPage == 1 &&
                   string.Equals(view.SelectedModId, enableSelectedId, StringComparison.OrdinalIgnoreCase),
                 $"场景3（选中第2页项启用跨页至第1页）仅播放 1 次果冻动画（实际 {s3Flips} 次）且延后安全跟进到第 1 页");
+
+            Check(notified.Task.IsCompletedSuccessfully && postWriteScans >= 2 &&
+                  view.CurrentSnapshot is { ModInventoryDirty: false } refreshed &&
+                  refreshed.AllRows.Single(r => r.Mod.Id == enableSelectedId).Mod.Enabled &&
+                  await IsEnabledOnDiskAsync(enableSelectedId),
+                $"场景3 扫描期间收到文件通知，丢弃旧结果并重新核对磁盘与界面（写入后扫描 {postWriteScans} 次）");
 
             view.CloseInspector();
             await Task.Delay((int)Math.Round(180 * traceScale));
