@@ -1368,16 +1368,21 @@ public partial class MainWindow
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("整理散落独立补丁 (1)"));
         Click(orgBtn);
         await SettleToggleWorkAsync(attempts: 100, delayMs: 30, alsoPending: () => !view.IsModalOpen);
-        Click(Descendants<Button>(view.ModalBackdropControl).Single(b => (b.Content?.ToString() ?? "").Contains("确认整理这 1 项")));
-        await SettleToggleWorkAsync(attempts: 160, delayMs: 50, alsoPending: () => view.IsModalOpen);
-        Check(Directory.Exists(Path.Combine(fixture, "mods", "_SpirePatch_Fixes", "NymphKazdelRewardFix")) &&
-              !Directory.Exists(Path.Combine(fixture, "mods", "NymphKazdelRewardFix")),
-            "确认整理后通过正式 PatchOrganizer.Apply 将散落独立补丁原子移入 mods/_SpirePatch_Fixes 并迁移历史回滚记录");
+        // The organizer moves a watched directory. Its native quiet callback can
+        // still start a scan after Apply finishes and block the next preview click.
+        await AwaitFixtureWriteAndWatchAsync(fixture, async () =>
+        {
+            Click(Descendants<Button>(view.ModalBackdropControl).Single(b => (b.Content?.ToString() ?? "").Contains("确认整理这 1 项")));
+            await SettleToggleWorkAsync(attempts: 160, delayMs: 50, alsoPending: () => view.IsModalOpen);
+            Check(Directory.Exists(Path.Combine(fixture, "mods", "_SpirePatch_Fixes", "NymphKazdelRewardFix")) &&
+                  !Directory.Exists(Path.Combine(fixture, "mods", "NymphKazdelRewardFix")),
+                "确认整理后通过正式 PatchOrganizer.Apply 将散落独立补丁原子移入 mods/_SpirePatch_Fixes 并迁移历史回滚记录");
 
-        // Verify stale health on Patches page immediately withdraws Tier 2 ("可安全退役") & "校验通过"
-        string patchesStaleText = string.Join(" ", Descendants<TextBlock>(view.SecondaryTabHostControl).Select(t => t.Text));
-        Check(!patchesStaleText.Contains("校验通过") && !patchesStaleText.Contains("可安全退役"),
-            "整理导致健康结论过期后，补丁页当场撤下「校验通过」与「可安全退役」分层");
+            // Verify stale health on Patches page immediately withdraws Tier 2 ("可安全退役") & "校验通过"
+            string patchesStaleText = string.Join(" ", Descendants<TextBlock>(view.SecondaryTabHostControl).Select(t => t.Text));
+            Check(!patchesStaleText.Contains("校验通过") && !patchesStaleText.Contains("可安全退役"),
+                "整理导致健康结论过期后，补丁页当场撤下「校验通过」与「可安全退役」分层");
+        });
 
         // Re-verify health cleanly
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
@@ -1415,11 +1420,19 @@ public partial class MainWindow
             Button PreviewButton(string prefix) => Descendants<Button>(view.SecondaryTabHostControl)
                 .Single(b => b.IsVisible && AutomationProperties.GetName(b).StartsWith(prefix) &&
                     AutomationProperties.GetName(b).EndsWith(" BaseLib"));
+            await SettleToggleWorkAsync(alsoPending: () => modInventoryDirty);
+            Check(!ToggleWorkPending() && !modInventoryDirty && !view.IsModalOpen,
+                "整理后的目录监听和扫描已完成，可独立验证更新预览；" + ToggleState());
             Click(PreviewButton("预览更新"));
             await SettleToggleWorkAsync();
-            Check(packageCalls == 1 && !view.IsModalOpen && AllText(view.SecondaryTabHostControl).Contains("GitHub API 当前受限") &&
-                Descendants<Button>(view.SecondaryTabHostControl).Count(b => Equals(b.Content, "重试预览")) == 1,
-                "隔离 GitHub 429 后仅对应 MOD 常驻失败说明与重试入口");
+            Check(packageCalls == 1 && !view.IsModalOpen,
+                $"BaseLib 预览仅请求一次模拟安装包，未弹出对话框（请求 {packageCalls} 次）；" + ToggleState());
+            var retryButtons = Descendants<Button>(view.SecondaryTabHostControl)
+                .Where(b => b.IsVisible && Equals(b.Content, "重试预览")).ToArray();
+            bool showsLimit = Descendants<TextBlock>(view.SecondaryTabHostControl)
+                .Any(t => t.IsVisible && t.Text.Contains("GitHub API 当前受限"));
+            Check(showsLimit && retryButtons.Length == 1 && AutomationProperties.GetName(retryButtons[0]) == "重试预览 BaseLib",
+                $"隔离 GitHub 429 后仅对应 MOD 常驻失败说明与重试入口（说明={showsLimit}，按钮数={retryButtons.Length}）");
             await ShotAtScaleAsync("15a-update-retry", 1);
             view.FocusMod("BaseLib");
             await Idle();
