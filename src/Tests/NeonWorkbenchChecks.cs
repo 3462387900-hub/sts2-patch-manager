@@ -579,7 +579,21 @@ public partial class MainWindow
             Check(menu != null && ReferenceEquals(name.ContextMenu, menu), "模组行与名称共用 Neon 菜单");
             Check(view.DeskContentControl.Margin.Bottom == 0, "未勾选时列表底部留白为 0");
 
-            var previousClipboard = Clipboard.GetDataObject();
+            // Windows clipboard listeners can briefly lock the clipboard after a copy.
+            // Retry contention only, without suppressing any of the content assertions.
+            static async Task<T> WithClipboardRetry<T>(Func<T> action)
+            {
+                for (int retry = 0; ; retry++)
+                {
+                    try { return action(); }
+                    catch (System.Runtime.InteropServices.COMException ex)
+                        when (ex.HResult == unchecked((int)0x800401D0) && retry < 5)
+                    {
+                        await Task.Delay(100);
+                    }
+                }
+            }
+            var previousClipboard = await WithClipboardRetry(Clipboard.GetDataObject);
             try
             {
                 name.Select(0, Math.Min(4, name.Text.Length));
@@ -590,7 +604,7 @@ public partial class MainWindow
                 Check(name.SelectionLength > 0 && !view.IsInspectorOpen && view.SelectedModId == null,
                     "名称选择区域左键松开保持选区且不打开详情");
                 ApplicationCommands.Copy.Execute(null, name);
-                Check(Clipboard.GetText() == name.SelectedText, "名称选区支持 Ctrl+C 对应的 WPF Copy 命令");
+                Check(await WithClipboardRetry(() => Clipboard.GetText()) == name.SelectedText, "名称选区支持 Ctrl+C 对应的 WPF Copy 命令");
 
                 async Task OpenAndCopy(FrameworkElement owner, string label, string expected)
                 {
@@ -632,7 +646,7 @@ public partial class MainWindow
                         await Task.Delay(40);
                         toastText = AllText(view.ToastRackControl);
                     }
-                    bool clipboardMatches = Clipboard.GetText() == expected;
+                    bool clipboardMatches = await WithClipboardRetry(() => Clipboard.GetText()) == expected;
                     bool toastMatches = toastText.Contains(successMessage);
                     Check(!menu.IsOpen && clipboardMatches && toastMatches,
                         $"{label}写入剪贴板，显示 Toast 并关闭 Popup " +
@@ -647,8 +661,12 @@ public partial class MainWindow
             finally
             {
                 if (menu != null) menu.IsOpen = false;
-                if (previousClipboard != null) Clipboard.SetDataObject(previousClipboard, true);
-                else Clipboard.Clear();
+                await WithClipboardRetry(() =>
+                {
+                    if (previousClipboard != null) Clipboard.SetDataObject(previousClipboard, true);
+                    else Clipboard.Clear();
+                    return true;
+                });
                 view.ClearToasts();
             }
         }
@@ -744,9 +762,36 @@ public partial class MainWindow
         Check(diffParts.FirstDiffIndex == 2 && diffParts.ActualSegments[2] == "5" && diffParts.ExpectedSegments[2] == "7",
             "版本号差异算法仅突出差异位（3.4.[5] vs 3.4.[7]，前缀 3.4. 不高亮）");
 
+        string GateText() => AllText(view.LaunchGateControl);
+        Button GateButton(string name) => Descendants<Button>(view.LaunchGateControl)
+            .Single(b => Equals(b.Content, name));
+        Check(view.LaunchGateControl.ActualHeight <= 50 && GateText().Contains("2 项启动阻断") &&
+            GateText().Contains("STS2-RitsuLib") && !GateText().Contains("版本差影响适配"),
+            $"启动提示默认单行，仅突出第一项阻断，高 {view.LaunchGateControl.ActualHeight:F0} DIP");
         await ShotAtScaleAsync("01-wpf-workbench-100", 1.0, 1280, 850);
         await ShotAtScaleAsync("02-wpf-workbench-125", 1.25, 1280, 850);
         await ShotAtScaleAsync("03-wpf-workbench-125-compact", 1.25, 1220, 740);
+        await ShotAtScaleAsync("03a-narrow", 1, 1020, 720);
+        int visibleRows = view.DeskContentControl.Children.OfType<Border>().Count(b => b.Tag is string &&
+            b.TranslatePoint(new Point(0, 0), view.DeskScrollControl).Y >= 0 &&
+            b.TranslatePoint(new Point(0, b.ActualHeight), view.DeskScrollControl).Y <= view.DeskScrollControl.ActualHeight);
+        Check(visibleRows >= 7, $"1020 × 720 窗口首屏完整展示 {visibleRows} 行 MOD");
+        Click(GateButton("全部问题 ▾"));
+        await Idle();
+        Check(GateText().Contains("前置已停用") && GateText().Contains("版本差影响适配") &&
+            GateText().Contains("补丁待核对") && view.LaunchGateControl.ActualHeight <= 210,
+            "展开可查看全部阻断和补丁提醒，提示区高度受限");
+        await ShotAtScaleAsync("03b-expanded", 1, 1020, 720);
+        Click(GateButton("收起 ▴"));
+        await Idle();
+        Click(GateButton("定位处理"));
+        await Idle();
+        Check(view.IsInspectorOpen && view.SelectedModId == "Ray" && !view.IsModalOpen &&
+            view.LaunchGateControl.ActualHeight <= 50 && !busy,
+            "单击定位先打开受阻 MOD，不展开全栏或启动下载");
+        view.CloseInspector();
+        await Task.Delay(180);
+        view.DeskScrollControl.ScrollToTop();
         Width = 1280; Height = 850; await Idle();
 
         view.ApplySnapshot(snap with { AllRows = [] });
@@ -925,9 +970,12 @@ public partial class MainWindow
               !inspectorTextAfter.Contains("同时修好") &&
               inspectorTextAfter.Contains("v0.6.7 ✓"),
             "Toast 消失后原红卡位置留驻松绿确认回执「STS2-RitsuLib 已启用，莱伊的前置阻断已解除。」且前置链更新为 v0.6.7 ✓，不超前承诺补丁结论");
+        Check(Descendants<Button>(view).Count(b => b.IsVisible && b.Content is "刷新扫描" or "重新扫描" or "重新扫描并核验") == 1
+              && AllText(view).Contains("上次扫描 " + snap.LastScanTime?.ToString("HH:mm:ss")),
+            "过期时只保留一次刷新扫描入口，并保留本目录上次扫描时间");
         Check(view.WatcherBannerControl.Visibility == Visibility.Visible &&
               AllText(view.WatcherBannerControl).Contains("补丁健康结论已过期"),
-            "顶部同步诚实提示补丁健康结论需重新核验，与前置解除各说清一件事");
+            "底部提示补丁健康结论过期，和前置依赖解除分别显示");
 
         await ShotAtScaleAsync("07-wpf-after-confirm-100", 1.0, 1280, 850);
 
@@ -935,6 +983,144 @@ public partial class MainWindow
         // STEP 3: Health verification -> Verified "校验通过" + Side-by-Side Patch Status & Type -> Stale Health Immediately Withdraws "校验通过"!
         // --------------------------------------------------------------------
         await RefreshNeonFullScanAndHealthAsync(includeLifecycle: true);
+        await Idle();
+
+        // Reproduce the three review paths after enabling RitsuLib, before any other file change.
+        Button ModalAction(string label) => Descendants<Button>(view.ModalBackdropControl)
+            .Single(b => Equals(b.Content, label));
+        Button ToggleDetails() => Descendants<Button>(view.ModalBackdropControl)
+            .Single(b => AutomationProperties.GetName(b) == "展开或收起技术细节");
+        bool Readable(string text) => Descendants<TextBlock>(view.ModalBackdropControl)
+            .Any(t => t.IsVisible && t.ActualWidth > 15 && t.ActualHeight > 10 && t.Text.Contains(text));
+        var diskBeforePreviews = CoreBusinessTree(fixture, "mods", ModManager.StorageName);
+        view.ClearToasts();
+        view.SwitchTab("recovery");
+        await Idle();
+        var initialSnapshot = ModEnvironmentSnapshots.List(fixture, NeonDataRoot).Single(e => e.Purpose == "初始隔离环境自动保护");
+        await NeonPreviewEnvironmentRestoreAsync(initialSnapshot.Id);
+        await Idle();
+        Check(view.IsModalOpen && Readable("STS2-RitsuLib") && Readable("启用 → 停用") &&
+              Readable("5 个文件变化") && !Readable("路径/文件记录"),
+            "恢复启用 RitsuLib 后，快照默认说明将停用该 MOD，文件数为 2 新增 + 1 替换 + 2 移除");
+        await ShotAtScaleAsync("07a-restore-impact", 1.0);
+        Click(ToggleDetails());
+        await Idle();
+        Check(Readable("mods/STS2-RitsuLib/STS2-RitsuLib.dll") && Readable("/内容/STS2-RitsuLib.json") &&
+              Readable("/记录.json"), "展开恢复详情显示启用区、停用区与记录文件的实际路径");
+        Descendants<ScrollViewer>(view.ModalBackdropControl).First().ScrollToEnd();
+        await ShotAtScaleAsync("07b-restore-files", 1.0);
+        Click(ModalAction("取消"));
+        await Idle();
+
+        int launchRequests = 0;
+        void CountLaunch() => launchRequests++;
+        view.RequestLaunchGame -= LaunchNeonGame;
+        view.RequestLaunchGame += CountLaunch;
+        try
+        {
+            Click(view.LaunchButtonControl);
+            await Idle();
+            Check(view.CurrentSnapshot!.HardBlockCount == 1 && Readable("1 项阻断") && Readable("版本差影响适配") &&
+                  Descendants<Expander>(view.ModalBackdropControl).Single() is { IsExpanded: false } &&
+                  !Readable("已通过安全预检"), "启动时版本阻断单列，补丁提醒默认折叠，不显示写入预检");
+            await ShotAtScaleAsync("07c-launch-blocker", 1.0);
+            view.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(view),
+                Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            await Idle();
+            Check(!view.IsModalOpen && launchRequests == 0 && view.ActiveTab == "recovery", "Esc 仅关闭启动提示，保持在恢复页");
+            Click(view.LaunchButtonControl);
+            await Idle();
+            Click(ModalAction("去处理 BaseLib"));
+            await Idle();
+            Check(!view.IsModalOpen && view.ActiveTab == "workbench" && view.IsInspectorOpen &&
+                  view.SelectedModId == "BaseLib" && launchRequests == 0, "从恢复页一键定位 BaseLib 详情，不启动游戏或打开更新预览");
+            await ShotAtScaleAsync("07d-launch-focus", 1.0);
+            Check(Descendants<Button>(view.InspectorBodyControl).Any(b => b.Content is string label && label.StartsWith("展开其余")) &&
+                AllText(view.InspectorBodyControl).Contains("受阻"), "依赖较多时只显示前三项，受阻项优先");
+            Click(Descendants<Button>(view).Single(b => b.IsVisible && Equals(b.Content, "查看依赖")));
+            await Idle();
+            Check(Descendants<Button>(view.InspectorBodyControl).Any(b => Equals(b.Content, "收起依赖列表 ▴")) &&
+                view.InspectorScrollControl.VerticalOffset > 0, "详情底部查看依赖可展开并定位完整列表");
+            await ShotAtScaleAsync("07d-dependents", 1.0);
+            Click(view.LaunchButtonControl);
+            await Idle();
+            Click(ModalAction("仍要启动"));
+            await Idle();
+            Check(!view.IsModalOpen && launchRequests == 1, "只有显式点击仍要启动才发送一次启动请求，测试已替换启动处理器");
+        }
+        finally
+        {
+            view.RequestLaunchGame -= CountLaunch;
+            view.RequestLaunchGame += LaunchNeonGame;
+        }
+
+        view.SearchBoxControl.Text = "酒狐";
+        await Idle();
+        var wineRow = view.DeskContentControl.Children.OfType<Border>().Single(b => Equals(b.Tag, "STS2_WineFox"));
+        var wineCheck = Descendants<CheckBox>(wineRow).First();
+        wineCheck.IsChecked = true;
+        wineCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Click(Descendants<Button>(view.WorkbenchStageControl).Single(b => AutomationProperties.GetName(b).StartsWith("已停用 ", StringComparison.Ordinal)));
+        view.SearchBoxControl.Text = "";
+        await Idle();
+        Check(!view.IsInspectorOpen && view.IsBatchDockOpen && AllText(view.BatchDockControl).Contains("当前被筛选隐藏"),
+            "筛选排除 BaseLib 时收起过期详情，并保留已勾选的酒狐");
+        await ShotAtScaleAsync("07e-hidden-selection", 1.0);
+        Click(Descendants<Button>(view.BatchDockControl).Single(b => AutomationProperties.GetName(b) == "查看已选"));
+        await Idle();
+        Check(Readable("酒狐") && Readable("当前被筛选隐藏") &&
+              Descendants<TextBox>(view.ModalBackdropControl).Any(t => t.IsVisible && t.IsReadOnly && t.Text == "STS2_WineFox"),
+            "查看已选直接显示筛选外目标名称，并可选中复制 ID");
+        await ShotAtScaleAsync("07e-selection-review", 1.0);
+        Click(ModalAction("返回列表"));
+        Click(Descendants<Button>(view.BatchDockControl).Single(b => Equals(b.Content, "批量停用")));
+        await SettleToggleWorkAsync(alsoPending: () => !view.IsModalOpen);
+        Check(Readable("酒狐") && Readable("当前被筛选隐藏") && Readable("1 · 停用") && !Readable("依赖顺序与逐项检查"),
+            "技术详情收起时仍能核对隐藏的实际停用目标、动作和位置");
+        await ShotAtScaleAsync("07f-hidden-batch", 1.25, 1040, 760);
+        Click(ToggleDetails());
+        await Idle();
+        Check(Descendants<TextBlock>(view.ModalBackdropControl).Count(t => t.IsVisible && t.Text.Contains("酒狐") &&
+              t.ActualWidth >= 120 && t.ActualHeight < 70) >= 2 && Readable(Path.Combine("mods", "STS2_WineFox")),
+            "长说明换行后两处酒狐名称均有可读宽度，并有相对路径");
+        await ShotAtScaleAsync("07g-expanded-batch", 1.0);
+        Click(ModalAction("取消"));
+        view.ClearCheckedMods();
+        Click(Descendants<Button>(view.WorkbenchStageControl).Single(b => AutomationProperties.GetName(b).StartsWith("全部 ", StringComparison.Ordinal)));
+        await Idle();
+        string[] fourIds = ["BaseLib", "CznCore", "EndlessMod", "Sts2ModTranslator"];
+        await NeonPreviewBatchToggleAsync(modInventory!.Mods.Where(m => fourIds.Contains(m.Id)).Select(m => m.Folder).ToArray(), false);
+        await Idle();
+        Check(Readable("将按以下顺序停用 · 1 项") && Readable("自动翻译框架") && Readable("跳过 3 项") &&
+              fourIds.All(id => Readable(modInventory.Mods.Single(m => m.Id == id).Name)),
+            "批量四选一时默认展示唯一执行目标的完整长名称和三项跳过原因");
+        await ShotAtScaleAsync("07h-batch-skipped", 1.0);
+        Click(ModalAction("取消"));
+        await Idle();
+        await NeonPreviewBatchToggleAsync(modInventory.Mods.Where(m => m.Id is "CznCore" or "CznTipheraCharacter")
+            .Select(m => m.Folder).ToArray(), false);
+        await Idle();
+        Check(Descendants<TextBox>(view.ModalBackdropControl).Where(t => t.IsVisible).Select(t => t.Text)
+                  .SequenceEqual(new[] { "CznTipheraCharacter", "CznCore" }) && Readable("前序操作完成后需再复核"),
+            "批量预览按实际执行顺序先列下游 MOD，后列需复核的前置库");
+        Click(ModalAction("取消"));
+        await Idle();
+        Check(CoreBusinessTree(fixture, "mods", ModManager.StorageName).SequenceEqual(diskBeforePreviews),
+            "取消批量和快照预览后两棵 MOD 目录与文件哈希不变");
+
+        var longDiff = Enumerable.Range(1, 33).Select(i => new NeonDiffLine("add", "新增", $"mods/sample/{i}.dll")).ToArray();
+        view.OpenTransactionModal(new NeonTransactionConfig("大清单", "", false, null, null, null, "", [], "",
+            ImpactGroups: [new NeonDiffGroup("文件", longDiff)]));
+        await Idle();
+        Check(Readable("mods/sample/1.dll") && !Readable("mods/sample/17.dll"),
+            "长清单只构造当页行");
+        Click(ModalAction("下一页"));
+        await Idle();
+        Click(ModalAction("下一页"));
+        await Idle();
+        Check(Readable("mods/sample/33.dll") && !ModalAction("下一页").IsEnabled &&
+              !Readable("mods/sample/16.dll"), "长清单可翻到最后一个文件并正确限制页码");
+        Click(ModalAction("取消"));
         await Idle();
 
         // Inspect YuWanCard (has IgnisTurnSyncFix genuinely verified as "校验通过" + "独立补丁")
@@ -1117,6 +1303,42 @@ public partial class MainWindow
         await ShotAtScaleAsync("13-wpf-patches-100", 1.0, 1280, 850);
         await ShotAtScaleAsync("14-wpf-patches-125", 1.25, 1280, 850);
 
+        Button ReviewGroup(string prefix) => Descendants<Button>(view.SecondaryTabHostControl)
+            .Single(b => AutomationProperties.GetName(b).StartsWith(prefix + " BaseLib 版本不足"));
+        var groupButton = ReviewGroup("展开核对");
+        Click(groupButton);
+        await Idle();
+        string patchId = view.CurrentSnapshot!.AllCatalogPatches.First(p => p.StatusLabel == "需核对" &&
+            p.ReviewedRequiredModId == "BaseLib" && p.PendingModChange == null && !p.IsLooseInModsRoot).PatchId;
+        var inspect = Descendants<Button>(view.SecondaryTabHostControl)
+            .Single(b => b.IsVisible && AutomationProperties.GetName(b) == "查看判断依据 " + patchId);
+        Check(!view.IsModalOpen && !busy && inspect.IsEnabled,
+            "展开同一版本要求的补丁后，逐项保留判断依据且未启动更新");
+        await ShotAtScaleAsync("13a-review-list", 1);
+        Click(inspect);
+        await Idle();
+        await ShotAtScaleAsync("13b-review-verdict", 1);
+        Check(Readable("需核对") && Readable("3.4.7") && !Readable("核验状态") &&
+            !Readable("最近一次扫描与证据记录") && !Readable("清单与文件指纹复核"),
+            "补丁诊断首页说明前置版本要求，默认收起扫描详情");
+        Click(ToggleDetails());
+        await Idle();
+        Check(Readable("只读诊断") && Readable("最近一次扫描与证据记录") && !Readable("VERIFIED") &&
+            !Readable("当前有效") && !Readable("游戏已退出") && !Readable("清单与文件指纹复核"),
+            "补丁诊断不会把整次扫描的有效性显示成单个补丁已通过");
+        Click(ModalAction("关闭"));
+        await Idle();
+        Click(ReviewGroup("收起"));
+        var patchSearch = Descendants<TextBox>(view.SecondaryTabHostControl)
+            .Single(b => AutomationProperties.GetName(b) == "搜索修复补丁");
+        patchSearch.Text = patchId;
+        await Idle();
+        Check(Descendants<Button>(view.SecondaryTabHostControl).Any(b =>
+            b.IsVisible && AutomationProperties.GetName(b) == "查看判断依据 " + patchId),
+            "按 ID 搜索时直接显示折叠分组内的补丁");
+        patchSearch.Clear();
+        await Idle();
+
         // Verify Organize Loose Standalone Patch uses real PatchOrganizer.PreviewFixture + cancel leaves disk untouched + confirm moves it!
         var orgBtn = Descendants<Button>(view.SecondaryTabHostControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("整理散落独立补丁 (1)"));
@@ -1180,6 +1402,45 @@ public partial class MainWindow
 
         await ShotAtScaleAsync("15-wpf-acquire-100", 1.0, 1280, 850);
         await ShotAtScaleAsync("16-wpf-acquire-125", 1.25, 1280, 850);
+
+        int packageCalls = 0;
+        var diskBeforeFailure = CoreBusinessTree(fixture, "mods", ModManager.StorageName);
+        neonFixturePackageHandler = () => new UpdateChecks.Handler(request =>
+        {
+            packageCalls++;
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests);
+        });
+        try
+        {
+            Button PreviewButton(string prefix) => Descendants<Button>(view.SecondaryTabHostControl)
+                .Single(b => b.IsVisible && AutomationProperties.GetName(b).StartsWith(prefix) &&
+                    AutomationProperties.GetName(b).EndsWith(" BaseLib"));
+            Click(PreviewButton("预览更新"));
+            await SettleToggleWorkAsync();
+            Check(packageCalls == 1 && !view.IsModalOpen && AllText(view.SecondaryTabHostControl).Contains("GitHub API 当前受限") &&
+                Descendants<Button>(view.SecondaryTabHostControl).Count(b => Equals(b.Content, "重试预览")) == 1,
+                "隔离 GitHub 429 后仅对应 MOD 常驻失败说明与重试入口");
+            await ShotAtScaleAsync("15a-update-retry", 1);
+            view.FocusMod("BaseLib");
+            await Idle();
+            Check(AllText(view.InspectorBodyControl).Contains("GitHub API 当前受限"),
+                "从更新页定位到工作台，失败原因仍在相应 MOD 详情中");
+            view.CloseInspector();
+            view.SwitchTab("acquire");
+            await Idle();
+            Click(PreviewButton("重试预览"));
+            await SettleToggleWorkAsync();
+            Check(packageCalls == 2 && diskBeforeFailure.SequenceEqual(CoreBusinessTree(fixture, "mods", ModManager.StorageName)),
+                "切回页面可重试一次，未写入安装目录或停用区");
+            var saved = view.CurrentSnapshot!;
+            var changed = saved.AllRows.Select(r => r.Mod.Id == "BaseLib" ? r with { GitHubRepo = "test/new" } : r).ToArray();
+            view.ApplySnapshot(saved with { AllRows = changed });
+            view.ApplySnapshot(saved);
+            await Idle();
+            Check(!AllText(view.SecondaryTabHostControl).Contains("GitHub API 当前受限"),
+                "切换更新来源后清除旧失败，不会在切回时误报");
+        }
+        finally { neonFixturePackageHandler = null; }
 
         // Verify invalid Workshop link rejected inline by real WorkshopModInstaller.TryParseWorkshopId
         Check(view.WorkshopUrlBoxControl != null, "创意工坊链接输入框已创建并持久化");
@@ -1290,6 +1551,17 @@ public partial class MainWindow
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("预览一键处理 (1)"));
         Check(previewCoopBtn.IsEnabled, "勾选可处理差异后「预览一键处理 (1)」变为可用；" + ToggleState());
 
+        Click(Descendants<Button>(view.SecondaryTabHostControl).Single(b => Equals(b.Content, "逐项核对")));
+        await Idle();
+        Check(!Descendants<CheckBox>(view.SecondaryTabHostControl).Any() &&
+            !Descendants<Button>(view.SecondaryTabHostControl).Any(b => AutomationProperties.GetName(b).Contains("预览一键处理")) &&
+            Descendants<Button>(view.SecondaryTabHostControl).Any(b => Equals(b.Content, "查看判断依据")),
+            "联机人工核对页只呈现只读差异与依据，不会处理筛选外的已选项");
+        await ShotAtScaleAsync("18a-manual", 1);
+        Click(Descendants<Button>(view.SecondaryTabHostControl).Single(b => Equals(b.Content, "查看已选的 1 项")));
+        await Idle();
+        Check(Descendants<CheckBox>(view.SecondaryTabHostControl).Single().IsChecked == true,
+            "返回已选项保留勾选状态，不执行联机对齐");
         // Test live export manifest modal (real FreshReportAsync -> schema 2 JSON)
         var exportBtn = Descendants<Button>(view.SecondaryTabHostControl)
             .Single(b => (AutomationProperties.GetName(b) ?? "").Contains("导出我的清单"));
@@ -1783,6 +2055,8 @@ public partial class MainWindow
         await Idle();
         Check(ModManager.Scan(selectedInstallRoot!).Mods.Single(m => m.Id == "Ray").Enabled,
             "快速恢复启用 Ray 后状态与磁盘一致");
+        Check(AllText(view.ToastRackControl).Contains("已恢复启用 莱伊") && !AllText(view.ToastRackControl).Contains("已停用 莱伊"),
+            "快速停用再恢复同一 MOD 时仅显示最新结果");
 
         // Narrow-window (1040x760) overlay inspector: floating shadow active & footer action buttons visible/unoccluded
         double savedWinW = Width, savedWinH = Height;

@@ -19,9 +19,9 @@ public static class NeonPalette
     public static readonly SolidColorBrush BgElevated = Freeze("#FFFFFF");
     public static readonly SolidColorBrush BgWell = Freeze("#E8E3DA");
     public static readonly SolidColorBrush BgHover = Freeze("#F4F0E8");
-    public static readonly SolidColorBrush BgSelected = Freeze("#EBF2EE");
-    public static readonly SolidColorBrush RowAltBg = Freeze("#F7F4EE");
-    public static readonly SolidColorBrush RowDivider = Freeze("#ECE7DD");
+    public static readonly SolidColorBrush BgSelected = Freeze("#E3F0E9");
+    public static readonly SolidColorBrush RowAltBg = Freeze("#F9F7F3");
+    public static readonly SolidColorBrush RowDivider = Freeze("#EEEAE2");
 
     // Hairlines & Borders
     public static readonly SolidColorBrush BorderSubtle = Freeze("#E3DDD2");
@@ -31,7 +31,7 @@ public static class NeonPalette
     // Ink Hierarchy
     public static readonly SolidColorBrush InkPrimary = Freeze("#1B201D");
     public static readonly SolidColorBrush InkSecondary = Freeze("#4E5751");
-    public static readonly SolidColorBrush InkMuted = Freeze("#7F8781");
+    public static readonly SolidColorBrush InkMuted = Freeze("#606A64");
     public static readonly SolidColorBrush InkFaint = Freeze("#A4ACA6");
 
     // Signal-Only Semantic Palette: Sage (Healthy / Primary Action)

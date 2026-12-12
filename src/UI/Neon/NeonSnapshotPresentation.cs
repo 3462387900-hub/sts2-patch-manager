@@ -53,7 +53,7 @@ internal sealed partial class NeonWorkbenchView
             StatusTone = NeonTone.Amber, VerdictText = status, RetireBlockReason = status
         };
         var patches = previous.AllCatalogPatches.Select(Stale).ToArray();
-        var faults = previous.Faults.Where(x => x.LeadPatch == null).ToArray();
+        var faults = previous.Faults.Where(x => x.BlocksLaunch).ToArray();
         ApplySnapshot(previous with
         {
             ModInventoryDirty = dirty || previous.ModInventoryDirty,

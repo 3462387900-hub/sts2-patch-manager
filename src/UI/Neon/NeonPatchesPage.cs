@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -9,6 +8,8 @@ namespace SpirePatch;
 
 internal sealed partial class NeonWorkbenchView
 {
+    readonly HashSet<(string? ModId, string? Required, string? Actual)> expandedPatchReviews = new();
+
     void BuildPatchesPage(StackPanel container, NeonWorkbenchSnapshot s)
     {
         var allPatches = s.AllCatalogPatches;
@@ -88,22 +89,12 @@ internal sealed partial class NeonWorkbenchView
 
         container.Children.Add(NeonWidgets.CreatePageHead(
             "修复补丁",
-            $"已收录 {s.OnlineCatalogCount} 项本版审核载荷（当前环境关联展示 {relevantCount} 项）· 按“是否需要你处理”分层，不把已正常项目铺满屏幕。",
+            $"本地关联 {relevantCount} 项  ·  共收录 {s.OnlineCatalogCount} 项",
             headActions));
 
         // ---- Scope Note + Orphan Auto-Stop Toggle ----
-        var scopeTb = new TextBlock
-        {
-            FontFamily = NeonPalette.SansFont,
-            FontSize = 12,
-            Foreground = NeonPalette.InkSecondary,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 18
-        };
-        scopeTb.Inlines.Add(new Run("推荐是精确文件适配结论") { FontWeight = FontWeights.SemiBold, Foreground = NeonPalette.InkPrimary });
-        scopeTb.Inlines.Add(new Run("：基于 "));
-        scopeTb.Inlines.Add(new Run("patch.json") { FontFamily = NeonPalette.MonoFont });
-        scopeTb.Inlines.Add(new Run(" 与 DLL/PCK 的 SHA-256 指纹核验，不凭版本号猜测上游已修复 Bug。独立补丁停用与退役均移至保留区，可原样恢复。"));
+        var scopeTb = NeonWidgets.Text("按文件指纹判断适配性。停用独立补丁时会保留原文件。", 12, NeonPalette.InkSecondary, wrap: true);
+        scopeTb.ToolTip = "根据 patch.json 与 DLL/PCK 的 SHA-256 校验，不凭版本号推断作者已修复问题。";
 
         var orphanRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var orphanCb = NeonWidgets.CreateJellyToggleCheckBox(
@@ -217,8 +208,8 @@ internal sealed partial class NeonWorkbenchView
             UIElement tier1Right = autoAddedReasons.Count > 0
                 ? NeonWidgets.CreateBadge($"已自动联动带入 {autoAddedReasons.Count} 项必需关联补丁", NeonTone.Indigo)
                 : checkableCount == 0 && filteredAction.Length > 0
-                    ? NeonWidgets.Text("当前均为需核对项，请先逐项查看判断依据", 12, NeonPalette.InkMuted)
-                    : NeonWidgets.Text("勾选待装修复后，必要关联补丁将自动绑定", 12, NeonPalette.InkMuted);
+                    ? NeonWidgets.Text("当前没有可直接勾选的补丁", 12, NeonPalette.InkMuted)
+                    : NeonWidgets.Text("勾选后自动带入必需的关联补丁", 12, NeonPalette.InkMuted);
 
             var tier1Body = new StackPanel();
             if (filteredAction.Length == 0)
@@ -234,11 +225,22 @@ internal sealed partial class NeonWorkbenchView
             }
             else
             {
-                for (int i = 0; i < filteredAction.Length; i++)
-                {
-                    tier1Body.Children.Add(BuildPatchActionRow(
-                        filteredAction[i], s, autoAddedReasons, isLast: i == filteredAction.Length - 1));
-                }
+                // Never fold an actionable, selected, linked or explicitly incompatible item.
+                // Searching always exposes the individual matching rows.
+                bool CanGroup(NeonRelatedPatch p) => pq.Length == 0 && p.StatusLabel == "需核对" &&
+                    p.ScanState?.Status is not ("待修复" or "需联动") && p.PendingModChange == null &&
+                    !includedIds.Contains(p.PatchId) && !p.IsLooseInModsRoot;
+                var groups = filteredAction.Where(CanGroup)
+                    .GroupBy(p => (p.ReviewedRequiredModId, p.ReviewedRequiredVersion, p.ReviewedRequiredActualVersion))
+                    .Where(g => g.Count() > 1).OrderByDescending(g => g.Key.ReviewedRequiredModId != null)
+                    .Select(g => g.ToArray()).ToArray();
+                var grouped = groups.SelectMany(g => g).Select(p => p.PatchId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var individual = filteredAction.Where(p => !grouped.Contains(p.PatchId)).ToArray();
+                for (int i = 0; i < individual.Length; i++)
+                    tier1Body.Children.Add(BuildPatchActionRow(individual[i], s, autoAddedReasons,
+                        isLast: i == individual.Length - 1 && groups.Length == 0));
+                foreach (var group in groups)
+                    tier1Body.Children.Add(BuildPatchReviewGroup(group, s, autoAddedReasons));
             }
             container.Children.Add(NeonWidgets.CreateSurfaceCard(tier1Left, tier1Right, tier1Body));
         }
@@ -343,6 +345,7 @@ internal sealed partial class NeonWorkbenchView
             }
 
             tier3Card.Child = tier3Stack;
+            NeonWidgets.AttachRoundedCornerClip(tier3Card, 10);
             container.Children.Add(tier3Card);
         }
 
@@ -410,13 +413,88 @@ internal sealed partial class NeonWorkbenchView
         return (included, autoReasons);
     }
 
+    UIElement BuildPatchReviewGroup(NeonRelatedPatch[] items, NeonWorkbenchSnapshot snapshot,
+        Dictionary<string, string> autoAddedReasons)
+    {
+        var first = items[0];
+        var key = (first.ReviewedRequiredModId, first.ReviewedRequiredVersion, first.ReviewedRequiredActualVersion);
+        var group = new StackPanel();
+        var header = new DockPanel { Margin = new Thickness(16, 13, 16, 13) };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var details = new StackPanel();
+        int standalone = items.Count(p => p.IsStandalone);
+        string title = first.ReviewedRequiredModId is { } id
+            ? $"{id} 版本不足  ·  {items.Length} 项待核对" : $"需逐项核对适配条件  ·  {items.Length} 项";
+        if (first.ReviewedRequiredModId is { } modId)
+        {
+            var locate = NeonWidgets.CreateStyledButton(this, $"定位 {modId}", "NeonSecondaryButton",
+                () => FocusMod(modId), "sm", "在工作台检查前置版本");
+            locate.Margin = new Thickness(0, 0, 8, 0);
+            actions.Children.Add(locate);
+        }
+        var toggle = new Button
+        {
+            Style = (Style)FindResource("NeonGhostButton"), Height = 27,
+            Padding = new Thickness(10, 0, 10, 0), FontSize = 12
+        };
+        toggle.Click += (_, _) =>
+        {
+            if (!expandedPatchReviews.Remove(key)) expandedPatchReviews.Add(key);
+            RenderGroup(animate: true);
+        };
+        actions.Children.Add(toggle);
+        DockPanel.SetDock(actions, Dock.Right);
+        header.Children.Add(actions);
+
+        var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+        var line = new WrapPanel();
+        line.Children.Add(NeonWidgets.Text(title, 13.5, NeonPalette.InkPrimary, FontWeights.SemiBold));
+        if (first.ReviewedRequiredActualVersion is { } actual && first.ReviewedRequiredVersion is { } required)
+        {
+            var diff = NeonWidgets.CreateVersionDiffPill(actual, required, "≥", warn: true);
+            diff.Margin = new Thickness(10, 0, 0, 0);
+            line.Children.Add(diff);
+        }
+        info.Children.Add(line);
+        var kinds = new List<string>();
+        if (standalone > 0) kinds.Add($"独立补丁 {standalone} 项");
+        if (items.Length > standalone) kinds.Add($"原 MOD 内置修复 {items.Length - standalone} 项");
+        string preview = string.Join("、", items.Take(2).Select(p => p.Name.Split('·')[0].Trim()));
+        var meta = NeonWidgets.Text(string.Join(" · ", kinds) + "  /  " + preview + (items.Length > 2 ? " 等" : ""),
+            12, NeonPalette.InkMuted, ellipsis: true);
+        meta.Margin = new Thickness(0, 5, 0, 0);
+        info.Children.Add(meta);
+        header.Children.Add(info);
+        group.Children.Add(header);
+        group.Children.Add(details);
+
+        void RenderGroup(bool animate)
+        {
+            bool expanded = expandedPatchReviews.Contains(key);
+            toggle.Content = expanded ? "收起 ▴" : "展开核对 ▾";
+            AutomationProperties.SetName(toggle, (expanded ? "收起 " : "展开核对 ") + title);
+            if (expanded && details.Children.Count == 0)
+                foreach (var item in items)
+                    details.Children.Add(BuildPatchActionRow(item, snapshot, autoAddedReasons, isLast: item == items[^1], grouped: true));
+            details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            if (animate && expanded) NeonMotion.EnterInlineCard(this, details);
+        }
+        RenderGroup(animate: false);
+        return new Border
+        {
+            BorderBrush = NeonPalette.RowDivider,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = group
+        };
+    }
+
     Border BuildPatchActionRow(
         NeonRelatedPatch p,
         NeonWorkbenchSnapshot s,
         Dictionary<string, string> autoAddedReasons,
-        bool isLast)
+        bool isLast, bool grouped = false)
     {
-        bool isDanger = p.StatusLabel is "需核对" or "已确认不兼容";
+        bool isDanger = p.StatusLabel == "已确认不兼容";
         bool canCheck = p.ScanState?.Status is "待修复" or "需联动";
         bool isManual = selectedPatchIds.Contains(p.PatchId);
         bool isAuto = autoAddedReasons.TryGetValue(p.PatchId, out string? autoReason);
@@ -428,11 +506,11 @@ internal sealed partial class NeonWorkbenchView
 
         outerGrid.Children.Add(new Border
         {
-            Background = isDanger ? NeonPalette.Cinnabar : NeonPalette.Amber
+            Background = isDanger ? NeonPalette.Cinnabar : grouped ? NeonPalette.BorderMedium : NeonPalette.Amber
         });
 
-        var rowGrid = new Grid { Margin = new Thickness(14, 13, 16, 13) };
-        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+        var rowGrid = new Grid { Margin = new Thickness(14, 11, 16, 11) };
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(grouped ? 4 : 24) });
         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -461,7 +539,7 @@ internal sealed partial class NeonWorkbenchView
             };
             rowGrid.Children.Add(cb);
         }
-        else
+        else if (!grouped)
         {
             var bang = NeonWidgets.Text("!", 14, isDanger ? NeonPalette.Cinnabar : NeonPalette.Amber, FontWeights.Bold);
             bang.HorizontalAlignment = HorizontalAlignment.Center;
@@ -478,10 +556,7 @@ internal sealed partial class NeonWorkbenchView
         nameTb.VerticalAlignment = VerticalAlignment.Center;
         nameLine.Children.Add(nameTb);
 
-        var idTb = NeonWidgets.Text($"{p.PatchId} · v{NeonVersionDiff.StripPrefix(p.Version)}", 11.5, NeonPalette.InkMuted, mono: true);
-        idTb.Margin = new Thickness(0, 0, 8, 2);
-        idTb.VerticalAlignment = VerticalAlignment.Center;
-        nameLine.Children.Add(idTb);
+        nameTb.ToolTip = $"{p.PatchId} · v{NeonVersionDiff.StripPrefix(p.Version)}\n{p.Summary}";
 
         // Side-by-side Status + Type strip (+ optional auto-linked badge)
         var statusAndType = NeonWidgets.CreatePatchStatusAndTypeStrip(
@@ -494,12 +569,16 @@ internal sealed partial class NeonWorkbenchView
         nameLine.Children.Add(statusAndType);
         info.Children.Add(nameLine);
 
-        var desc = NeonWidgets.Text(p.Summary, 12.5, NeonPalette.InkSecondary, wrap: true);
-        desc.Margin = new Thickness(0, 3, 0, 0);
-        info.Children.Add(desc);
+        if (canCheck || isDanger || grouped || p.PendingModChange == null)
+        {
+            string description = isDanger ? p.VerdictText : p.Summary;
+            var desc = NeonWidgets.Text(description, 12.5, NeonPalette.InkSecondary, wrap: true);
+            desc.Margin = new Thickness(0, 3, 0, 0);
+            info.Children.Add(desc);
+        }
 
         // Precision character-level Version Diff pill when reviewed rule requires newer prerequisite
-        if (!string.IsNullOrEmpty(p.ReviewedRequiredVersion) &&
+        if (!grouped && !string.IsNullOrEmpty(p.ReviewedRequiredVersion) &&
             !string.IsNullOrEmpty(p.ReviewedRequiredModId) &&
             !string.IsNullOrEmpty(p.ReviewedRequiredActualVersion))
         {
@@ -511,7 +590,7 @@ internal sealed partial class NeonWorkbenchView
                 "≥",
                 prefix: $"依赖提示：{reqModId}",
                 warn: false,
-                suffix: $"· 建议先在工作台更新 {reqModId} →");
+                suffix: "· 定位前置 →");
             var diffBtn = new Button
             {
                 Content = diffPill,
@@ -522,8 +601,8 @@ internal sealed partial class NeonWorkbenchView
                 ToolTip = $"点击定位到 {reqModId} 并查看更新",
                 Template = NeonWidgets.CreateInteractiveBareButtonTemplate(pressScale: 0.985, hoverOpacity: 0.92)
             };
-            AutomationProperties.SetName(diffBtn, $"前往工作台更新 {reqModId}");
-            diffBtn.Click += (_, _) => FocusMod(reqModId, openUpdatePreview: true);
+            AutomationProperties.SetName(diffBtn, $"前往工作台查看 {reqModId}");
+            diffBtn.Click += (_, _) => FocusMod(reqModId);
             diffWrap.Children.Add(diffBtn);
             info.Children.Add(diffWrap);
         }
@@ -532,15 +611,10 @@ internal sealed partial class NeonWorkbenchView
         if (p.PendingModChange != null)
         {
             var ch = p.PendingModChange;
-            var alertTb = new TextBlock { FontFamily = NeonPalette.SansFont, FontSize = 12, TextWrapping = TextWrapping.Wrap, LineHeight = 18 };
-            alertTb.Inlines.Add(new Run("检测到关联 MOD "));
-            alertTb.Inlines.Add(new Run(ch.ModId) { FontFamily = NeonPalette.MonoFont, FontWeight = FontWeights.SemiBold });
-            string verPart = ch.OldVersion == ch.NewVersion
-                ? $" 文件发生同版本重打包（变更 {ch.ChangedFiles} 个文件）"
-                : $" 从 {ch.OldVersion} 变更为 {ch.NewVersion}（变更 {ch.ChangedFiles} 个文件）";
-            alertTb.Inlines.Add(new Run(verPart + "，但上游修复证据库暂无匹配记录，不推测 Bug 已解决。"));
-            var alert = NeonWidgets.CreateAlert(NeonTone.Amber, alertTb);
-            alert.Margin = new Thickness(0, 7, 0, 0);
+            string version = ch.OldVersion == ch.NewVersion ? "同版本重打包" : $"{ch.OldVersion} → {ch.NewVersion}";
+            var alert = NeonWidgets.Text($"{ch.ModId} {version}  ·  {ch.ChangedFiles} 个文件变化，未找到上游修复证据。",
+                12, NeonPalette.AlertWarnInk, wrap: true);
+            alert.Margin = new Thickness(0, 5, 0, 0);
             info.Children.Add(alert);
         }
         else if (p.StatusLabel == "需重新检查")
@@ -552,12 +626,10 @@ internal sealed partial class NeonWorkbenchView
 
         // Meta row
         var metaParts = new List<string>();
-        if (p.RelatedModIds is { Length: > 0 })
+        if ((canCheck || patchesFilterQuery.Trim().Length > 0) && p.RelatedModIds is { Length: > 0 })
             metaParts.Add("关联：" + string.Join("、", p.RelatedModIds));
         if (p.RequiredPatchIds is { Length: > 0 })
             metaParts.Add("必须联动：" + string.Join("、", p.RequiredPatchIds));
-        if (s.LastScanTime.HasValue)
-            metaParts.Add("上次核验 " + s.LastScanTime.Value.ToString("HH:mm:ss"));
         if (metaParts.Count > 0)
         {
             var metaTb = NeonWidgets.Text(string.Join(" · ", metaParts), 11.5, NeonPalette.InkMuted, wrap: true);
@@ -572,6 +644,7 @@ internal sealed partial class NeonWorkbenchView
         var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
         var evBtn = NeonWidgets.CreateStyledButton(this, "查看判断依据", "NeonSecondaryButton",
             () => OpenPatchEvidenceModal(p, s), "sm");
+        AutomationProperties.SetName(evBtn, "查看判断依据 " + p.PatchId);
         rightBtns.Children.Add(evBtn);
 
         if (p.PendingModChange != null)
@@ -645,6 +718,7 @@ internal sealed partial class NeonWorkbenchView
         var retireBtn = NeonWidgets.CreateStyledButton(this, "预览安全退役", "NeonPrimaryButton",
             () => RequestPreviewRetirePatch?.Invoke(p), "sm");
         AutomationProperties.SetName(retireBtn, "预览安全退役 " + p.PatchId);
+        AutomationProperties.SetName(evBtn, "查看判断依据 " + p.PatchId);
         rightBtns.Children.Add(evBtn);
         rightBtns.Children.Add(retireBtn);
         Grid.SetColumn(rightBtns, 1);

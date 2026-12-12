@@ -96,7 +96,11 @@ internal sealed record NeonFaultChip(
     bool OpenUpdatePreview = false,
     NeonVersionMismatchInfo? VersionDiff = null,
     string? VersionDiffTail = null,
-    NeonRelatedPatch? LeadPatch = null);
+    IReadOnlyList<NeonRelatedPatch>? PatchReminders = null,
+    IReadOnlyList<string>? InventoryIssues = null)
+{
+    internal bool BlocksLaunch => PatchReminders == null;
+}
 
 internal sealed record NeonWorkbenchRow(
     ManagedMod Mod,
@@ -740,11 +744,9 @@ internal static class NeonWorkbenchBuilder
 
         // 3. Build Launch Gate Faults (Root-cause grouped, never noisy spam!)
         var faults = new List<NeonFaultChip>();
-        int hardBlockCount = 0;
 
         if (inventory is { Issues.Count: > 0 })
         {
-            hardBlockCount += inventory.Issues.Count;
             faults.Add(new NeonFaultChip(
                 "fault-inventory-issues",
                 NeonTone.Cinnabar,
@@ -752,7 +754,8 @@ internal static class NeonWorkbenchBuilder
                 inventory.Issues[0],
                 "核对清单",
                 null,
-                null));
+                null,
+                InventoryIssues: inventory.Issues.ToArray()));
         }
 
         var activeIssueEdges = allEdges.Where(e => e.IsActiveIssue).ToArray();
@@ -762,7 +765,6 @@ internal static class NeonWorkbenchBuilder
             .Where(e => e.Status == ModDependencyStatus.DisabledPrerequisite)
             .GroupBy(e => e.DependencyId, StringComparer.OrdinalIgnoreCase))
         {
-            hardBlockCount++;
             var modVictims = group.Where(e => !ModPresentation.IsIndependentPatch(e.Dependent)).ToArray();
             var patchVictims = group.Where(e => ModPresentation.IsIndependentPatch(e.Dependent)).ToArray();
             string focusId = modVictims.FirstOrDefault()?.Dependent.Id ?? group.Key;
@@ -793,7 +795,6 @@ internal static class NeonWorkbenchBuilder
         foreach (var (prereqId, edges) in verGroups)
         {
             handledVerPrereqs.Add(prereqId);
-            hardBlockCount++;
             var prereqRow = rows.FirstOrDefault(r => r.Mod.Id.Equals(prereqId, StringComparison.OrdinalIgnoreCase));
             var mismatch = prereqRow?.CausingVersionMismatch ?? new NeonVersionMismatchInfo(
                 prereqId,
@@ -836,10 +837,15 @@ internal static class NeonWorkbenchBuilder
             .Where(r => !handledVerPrereqs.Contains(r.TargetModId))
             .GroupBy(r => r.TargetModId, StringComparer.OrdinalIgnoreCase))
         {
-            hardBlockCount++;
             var prereqRow = rows.FirstOrDefault(r => r.Mod.Id.Equals(group.Key, StringComparison.OrdinalIgnoreCase));
             var mismatch = prereqRow?.CausingVersionMismatch;
-            if (mismatch == null) continue;
+            if (mismatch == null)
+            {
+                faults.Add(new NeonFaultChip($"fault-ver-patch-{group.Key}", NeonTone.Amber,
+                    "版本差影响适配", $"{group.Key} · 请核对 {group.Count()} 项补丁的版本要求",
+                    "核对补丁", null, "patches"));
+                continue;
+            }
             string tail = $" · 影响 {group.Count()} 项已审核补丁";
             bool canPreviewUpdate = prereqRow?.HasUpdate == true;
             faults.Add(new NeonFaultChip(
@@ -861,7 +867,6 @@ internal static class NeonWorkbenchBuilder
                 or ModDependencyStatus.VersionUnknown or ModDependencyStatus.InvalidConstraint || e.IsCycle)
             .GroupBy(e => e.DependencyId, StringComparer.OrdinalIgnoreCase))
         {
-            hardBlockCount++;
             var first = group.First();
             string kicker = first.IsCycle ? "循环依赖"
                 : first.Status == ModDependencyStatus.Missing ? "缺少必需前置"
@@ -891,9 +896,6 @@ internal static class NeonWorkbenchBuilder
         {
             var lead = pendingPatches[0];
             string extra = pendingPatches.Length > 1 ? $" 等 {pendingPatches.Length} 项" : "";
-            string? leadTargetMod = lead.LifecycleItem?.RelatedMods.FirstOrDefault()
-                ?? Catalog.PatchRelatedModIds(Catalog.Bundled.First(x => x.ComponentId.Equals(lead.PatchId, StringComparison.OrdinalIgnoreCase)))
-                    .FirstOrDefault(id => rows.Any(r => r.Mod.Id.Equals(id, StringComparison.OrdinalIgnoreCase)));
             faults.Add(new NeonFaultChip(
                 "fault-patches",
                 NeonTone.Indigo,
@@ -902,7 +904,7 @@ internal static class NeonWorkbenchBuilder
                 "前往处理",
                 null,
                 "patches",
-                LeadPatch: lead));
+                PatchReminders: pendingPatches));
         }
 
         int verifiedInstalledCount = isLifecycleHealthValid
@@ -924,6 +926,7 @@ internal static class NeonWorkbenchBuilder
             ["unbound"] = rows.Count(r => r.IsUnbound)
         };
 
+        int hardBlockCount = faults.Where(f => f.BlocksLaunch).Sum(f => f.InventoryIssues?.Count ?? 1);
         NeonGateMode mode = !hasRoot ? NeonGateMode.NoGameRoot
             : hardBlockCount > 0 ? NeonGateMode.Blocked
             : faults.Count > 0 ? NeonGateMode.Advisory

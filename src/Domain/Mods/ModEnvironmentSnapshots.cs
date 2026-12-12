@@ -28,7 +28,12 @@ internal sealed record ModEnvironmentSnapshotPreview(
     string SnapshotId, DateTimeOffset CreatedAt, string Purpose,
     int CurrentFiles, int TargetFiles, int AddedFiles, int ChangedFiles,
     int RemovedFiles, int AddedDirectories, int RemovedDirectories,
-    long TargetBytes, string Token, bool CurrentModsPresent, bool CurrentDisabledPresent);
+    long TargetBytes, string Token, bool CurrentModsPresent, bool CurrentDisabledPresent)
+{
+    internal IReadOnlyList<SnapshotPathChange> FileChanges { get; init; } = [];
+    internal IReadOnlyList<SnapshotPathChange> DirectoryChanges { get; init; } = [];
+    internal IReadOnlyList<SnapshotModChange> ModChanges { get; init; } = [];
+}
 
 internal sealed record ModEnvironmentSnapshotRestoreResult(
     string SafetySnapshotId, int RestoredFiles, int RemovedFiles,
@@ -523,7 +528,7 @@ internal static class ModEnvironmentSnapshots
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
     }
 
-    static ModEnvironmentSnapshotPreview PreviewLocked(string root, string dataRoot, string id)
+    static ModEnvironmentSnapshotPreview PreviewLocked(string root, string dataRoot, string id, bool includeDetails = false)
     {
         if (GameEnvironment.Running(root))
             throw new InvalidOperationException("请先退出游戏，再预览环境恢复。");
@@ -532,30 +537,68 @@ internal static class ModEnvironmentSnapshots
         var current = CaptureCurrent(root);
         var targetFiles = snapshot.Files.ToDictionary(FileKey, StringComparer.OrdinalIgnoreCase);
         var currentFiles = current.Files.ToDictionary(FileKey, StringComparer.OrdinalIgnoreCase);
-        int added = targetFiles.Count(pair => !currentFiles.ContainsKey(pair.Key));
-        int removed = currentFiles.Count(pair => !targetFiles.ContainsKey(pair.Key));
-        int changed = targetFiles.Count(pair => currentFiles.TryGetValue(pair.Key, out var file) &&
-            (file.Length != pair.Value.Length || !file.Sha256.Equals(pair.Value.Sha256, StringComparison.OrdinalIgnoreCase)));
+        // Restore verifies its token several times. Only the interactive preview needs display data.
+        List<SnapshotPathChange>? files = includeDetails ? [] : null;
+        List<SnapshotPathChange>? directories = includeDetails ? [] : null;
+        int added = 0, removed = 0, changed = 0;
+        foreach (var (key, file) in targetFiles)
+        {
+            if (!currentFiles.TryGetValue(key, out var before))
+            {
+                added++;
+                files?.Add(new(file.Tree, file.RelativePath, SnapshotChangeKind.Add));
+            }
+            else if (before.Length != file.Length || !before.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                changed++;
+                files?.Add(new(file.Tree, file.RelativePath, SnapshotChangeKind.Replace));
+            }
+        }
+        foreach (var (key, file) in currentFiles)
+        {
+            if (targetFiles.ContainsKey(key)) continue;
+            removed++;
+            files?.Add(new(file.Tree, file.RelativePath, SnapshotChangeKind.Remove));
+        }
 
         var targetDirectories = snapshot.Directories.ToDictionary(DirectoryKey, StringComparer.OrdinalIgnoreCase);
         var currentDirectories = current.Directories.ToDictionary(DirectoryKey, StringComparer.OrdinalIgnoreCase);
-        int addedDirectories = targetDirectories.Keys.Count(key => !currentDirectories.ContainsKey(key));
-        int removedDirectories = currentDirectories.Keys.Count(key => !targetDirectories.ContainsKey(key));
+        int addedDirectories = 0, removedDirectories = 0;
+        foreach (var (key, directory) in targetDirectories)
+        {
+            if (currentDirectories.ContainsKey(key)) continue;
+            addedDirectories++;
+            directories?.Add(new(directory.Tree, directory.RelativePath, SnapshotChangeKind.Add));
+        }
+        foreach (var (key, directory) in currentDirectories)
+        {
+            if (targetDirectories.ContainsKey(key)) continue;
+            removedDirectories++;
+            directories?.Add(new(directory.Tree, directory.RelativePath, SnapshotChangeKind.Remove));
+        }
         string metadataPath = BundleInstaller.Child(folder, "snapshot.json");
         string metadataHash = Catalog.Hash(metadataPath);
 
-        return new(id, snapshot.CreatedAt, snapshot.Purpose,
+        var preview = new ModEnvironmentSnapshotPreview(id, snapshot.CreatedAt, snapshot.Purpose,
             current.Files.Length, snapshot.Files.Length, added, changed, removed,
             addedDirectories, removedDirectories, snapshot.TotalBytes,
             Token(root, id, metadataHash, current),
             current.Trees.Single(tree => tree.Name == "mods").Present,
             current.Trees.Single(tree => tree.Name == "disabled").Present);
+        if (files == null || directories == null) return preview;
+
+        return preview with
+        {
+            ModChanges = ModEnvironmentSnapshotImpact.Describe(root, folder, current.Files, snapshot.Files, files),
+            FileChanges = files,
+            DirectoryChanges = directories
+        };
     }
 
     internal static ModEnvironmentSnapshotPreview PreviewRestore(string gameRoot, string dataRoot, string id)
     {
         string root = GameEnvironment.Root(gameRoot);
-        return GameEnvironment.WithLock(root, () => PreviewLocked(root, dataRoot, id));
+        return GameEnvironment.WithLock(root, () => PreviewLocked(root, dataRoot, id, includeDetails: true));
     }
 
     internal static ModEnvironmentSnapshotEntry[] List(string gameRoot, string dataRoot, Action? onLocked = null)

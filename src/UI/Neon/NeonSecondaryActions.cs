@@ -1541,6 +1541,36 @@ public partial class MainWindow
         }
     }
 
+    static NeonDiffLine DescribeRestoredMod(SnapshotModChange change)
+    {
+        var (before, after) = change;
+        var mod = after ?? before!;
+        string title = string.IsNullOrWhiteSpace(mod.Name) ? mod.Id :
+            mod.Name.Contains(mod.Id, StringComparison.OrdinalIgnoreCase) ? mod.Name : $"{mod.Name} · {mod.Id}";
+        static string State(SnapshotModState m) => m.Enabled ? "启用" : "停用";
+        if (after == null)
+            return new("del", "移除", title, $"当前{State(mod)} · {mod.Version}，快照中没有此 MOD");
+        if (before == null)
+            return new("add", "新增", title, $"恢复后{State(mod)} · {mod.Version}");
+
+        bool toggle = before.Enabled != after.Enabled;
+        bool version = before.Version != after.Version;
+        bool moved = !before.Folder.Equals(after.Folder, StringComparison.OrdinalIgnoreCase);
+        string action = toggle ? State(after) : version
+            ? NeonVersionDiff.CompareNumeric(before.Version, after.Version) > 0 ? "版本回退" : "版本变化"
+            : moved ? "移动" : "内容变化";
+        string state = toggle ? $"{State(before)} → {State(after)}" : $"保持{State(after)}";
+        string versions = version ? $"{before.Version} → {after.Version}" : after.Version;
+        return new(toggle && after.Enabled ? "add" : "mod", action, title, $"{state} · {versions}");
+    }
+
+    static NeonDiffLine DescribeRestoredPath(SnapshotPathChange change) => change.Kind switch
+    {
+        SnapshotChangeKind.Add => new("add", "新增", change.DisplayPath),
+        SnapshotChangeKind.Remove => new("del", "移除", change.DisplayPath),
+        _ => new("mod", "替换", change.DisplayPath)
+    };
+
     async Task NeonPreviewEnvironmentRestoreAsync(string snapshotId)
     {
         using var ioScope = CoordinateNeonRootIo();
@@ -1579,27 +1609,38 @@ public partial class MainWindow
             return;
         }
 
-        var lines = new List<NeonDiffLine>
-        {
-            new("skip", "当前环境", $"{preview.CurrentFiles:N0} 个文件", "恢复前将自动备份"),
-            new("add", "恢复新增", $"+{preview.AddedFiles:N0} 个文件", $"目录 +{preview.AddedDirectories:N0}"),
-            new("mod", "内容替换", $"{preview.ChangedFiles:N0} 个文件", "逐文件 SHA-256 校验"),
-            new("del", "当前移除", $"-{preview.RemovedFiles:N0} 个文件", $"目录 -{preview.RemovedDirectories:N0}")
-        };
-
         var p = preview;
+        var impact = new List<NeonDiffGroup>();
+        if (p.ModChanges.Count > 0)
+            impact.Add(new($"恢复后会变化的 MOD · {p.ModChanges.Count:N0} 项",
+                p.ModChanges.Select(DescribeRestoredMod).ToArray()));
+
+        var details = new List<NeonDiffGroup>();
+        var owned = p.FileChanges.Where(c => c.ModId != null).Select(DescribeRestoredPath).ToArray();
+        var other = p.FileChanges.Where(c => c.ModId == null).Select(DescribeRestoredPath).ToArray();
+        if (owned.Length > 0) details.Add(new($"MOD 文件 · {owned.Length:N0} 个", owned));
+        if (other.Length > 0) details.Add(new($"无法归属到单个 MOD 的文件 · {other.Length:N0} 个", other));
+        if (p.DirectoryChanges.Count > 0)
+            details.Add(new($"目录变化 · 新增 {p.AddedDirectories:N0} 个，移除 {p.RemovedDirectories:N0} 个",
+                p.DirectoryChanges.Select(DescribeRestoredPath).ToArray()));
+
+        string summary = $"新增 {p.AddedFiles:N0} 个文件，替换 {p.ChangedFiles:N0} 个，当前移除 {p.RemovedFiles:N0} 个。" +
+            (other.Length > 0 ? $"其中 {other.Length:N0} 个文件无法归属到单个 MOD，请展开核对路径。" : "");
         neonWorkbenchView.OpenGameWriteModal(new NeonTransactionConfig(
             Title: $"预览恢复环境快照 · {p.Purpose}",
             Subtitle: $"{p.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss} · 目标 {p.TargetFiles:N0} 文件（{ModEnvironmentSnapshots.FormatBytes(p.TargetBytes)}）",
             GameRunning: running,
             BlockedReason: running ? "请先退出《杀戮尖塔 2》，再执行环境恢复。" : null,
-            AutoSnapshotNote: "开始替换前将自动创建一份「恢复前自动保护」快照；即使恢复后发现问题，也可随时再回到当前状态。",
-            BoundaryNote: "将整体替换 mods/ 与 已停用模组_尖塔修补站/；不会修改游戏本体与存档。",
+            AutoSnapshotNote: "替换前会创建「恢复前自动保护」快照，可用它回到当前状态。",
+            BoundaryNote: $"当前 {p.CurrentFiles:N0} 个文件。将整体替换 mods/ 与 {ModManager.StorageName}/，逐文件核验 SHA-256。",
             Token: p.Token,
-            Groups: [new NeonDiffGroup("文件与目录变化预览", lines)],
+            Groups: details,
+            ImpactGroups: impact,
+            DetailHint: $"{p.FileChanges.Count:N0} 个文件变化 · {p.DirectoryChanges.Count:N0} 个目录变化",
             ConfirmLabel: "确认并恢复此环境",
             OnConfirmAsync: () => NeonConfirmEnvironmentRestoreAsync(gameRoot, p, session),
-            PlainSummary: $"将把 MOD 环境还原到「{p.Purpose}」时刻（预计恢复新增 {p.AddedFiles:N0} 个、替换 {p.ChangedFiles:N0} 个、当前移除 {p.RemovedFiles:N0} 个文件）；不修改游戏本体与存档。"));
+            PlainSummary: summary,
+            FootNote: "仅恢复启用区和停用区，不改动游戏本体与存档。"));
     }
 
     async Task NeonConfirmEnvironmentRestoreAsync(string gameRoot, ModEnvironmentSnapshotPreview preview,

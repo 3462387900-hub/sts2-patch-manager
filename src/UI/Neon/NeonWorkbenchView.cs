@@ -29,7 +29,10 @@ internal sealed record NeonTransactionConfig(
     string? PlainSummary = null,
     bool ExpandTechnicalDetailsByDefault = false,
     Action? OnCancel = null,
-    bool IsReadOnlyDiagnostic = false);
+    bool IsReadOnlyDiagnostic = false,
+    IReadOnlyList<NeonDiffGroup>? ImpactGroups = null,
+    string? DetailHint = null,
+    (string Label, Action Run)? SecondaryAction = null);
 
 internal enum NeonInlineTogglePhase
 {
@@ -131,7 +134,8 @@ internal sealed partial class NeonWorkbenchView : Grid
     string? workshopInlineFeedbackText;
     NeonTone workshopInlineFeedbackTone = NeonTone.Sage;
     bool demoUtilityControlsVisible;
-    bool launchGateCollapsed;
+    bool launchGateCollapsed = true;
+    DateTime? lastPatchScanTime;
     int lastLaunchGateCols = -1;
     string? lastCheckedModId;
     TextBox? patchesSearchBox;
@@ -196,7 +200,6 @@ internal sealed partial class NeonWorkbenchView : Grid
         public required Grid ContentGrid;
         public required Border EmblemHost;
         public required TextBox NameText;
-        public required TextBlock IdText;
         public required StackPanel SubRow;
         public required ContentControl SignalsHost;
         public required ContentControl LockChipHost;
@@ -247,8 +250,7 @@ internal sealed partial class NeonWorkbenchView : Grid
 
     // Persistent watcher banner & stage containers
     readonly Border watcherBanner;
-    readonly TextBlock watcherTitleText, watcherBodyText;
-    readonly Button watcherRescanButton;
+    readonly TextBlock watcherTitleText;
     readonly Grid workbenchStage;
     readonly ContentControl secondaryTabHost;
 
@@ -310,6 +312,7 @@ internal sealed partial class NeonWorkbenchView : Grid
     readonly Border modalSheet;
     readonly TextBlock modalTitleText, modalSubText, modalFootNoteText;
     readonly StackPanel modalBodyStack;
+    ScrollViewer modalBodyScroll = null!;
     readonly StackPanel modalFootButtons;
     Func<Task>? activeModalConfirmAsync;
     Action? activeModalCancelAction;
@@ -624,57 +627,9 @@ internal sealed partial class NeonWorkbenchView : Grid
 
         // -------------------- MAIN STAGE --------------------
         var mainStage = new Grid();
-        mainStage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Watcher banner
-        mainStage.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-        // Watcher / Stale Health Invalidation Banner
-        watcherTitleText = NeonWidgets.Text("检测到外部文件变动：", 12.5, NeonPalette.Amber, FontWeights.Bold);
-        watcherBodyText = NeonWidgets.Text("mods 目录发生变化，旧的补丁健康结论已自动失效，请重新扫描核验。", 12.5, NeonPalette.Amber, wrap: true);
-        var watcherTextPanel = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-        watcherTextPanel.Children.Add(watcherTitleText);
-        watcherTextPanel.Children.Add(watcherBodyText);
-
-        watcherRescanButton = new Button
-        {
-            Content = "重新扫描并核验",
-            Height = 27,
-            Padding = new Thickness(10, 0, 10, 0),
-            FontSize = 12,
-            FontWeight = FontWeights.Medium,
-            Background = NeonPalette.BgElevated,
-            Foreground = NeonPalette.InkPrimary,
-            BorderBrush = NeonPalette.BorderMedium,
-            BorderThickness = new Thickness(1),
-            Cursor = Cursors.Hand,
-            VerticalAlignment = VerticalAlignment.Center,
-            Template = CreateRoundedButtonTemplate(6, NeonPalette.BgHover, NeonPalette.BorderStrong)
-        };
-        watcherRescanButton.Click += (_, _) => RequestRescanAndVerifyHealth?.Invoke();
-
-        var watcherGrid = new Grid();
-        watcherGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        watcherGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        watcherGrid.Children.Add(watcherTextPanel);
-        Grid.SetColumn(watcherRescanButton, 1);
-        watcherRescanButton.Margin = new Thickness(12, 0, 0, 0);
-        watcherGrid.Children.Add(watcherRescanButton);
-
-        watcherBanner = new Border
-        {
-            Margin = new Thickness(18, 10, 18, 0),
-            Padding = new Thickness(14, 9, 14, 9),
-            CornerRadius = new CornerRadius(6),
-            Background = NeonPalette.AmberBg,
-            BorderBrush = NeonPalette.AmberBorder,
-            BorderThickness = new Thickness(1),
-            Child = watcherGrid,
-            Visibility = Visibility.Collapsed
-        };
-        mainStage.Children.Add(watcherBanner);
 
         // Secondary Tab Placeholder Host
         secondaryTabHost = new ContentControl { Visibility = Visibility.Collapsed };
-        Grid.SetRow(secondaryTabHost, 1);
         mainStage.Children.Add(secondaryTabHost);
 
         // Workbench Stage
@@ -735,7 +690,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             CornerRadius = new CornerRadius(10),
             ClipToBounds = true
         };
-        AttachRoundedCornerClip(workbenchMainCard, 10.0);
+        NeonWidgets.AttachRoundedCornerClip(workbenchMainCard, 10.0);
         var workbenchMainGrid = new Grid();
         workbenchMainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         workbenchMainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -1103,12 +1058,19 @@ internal sealed partial class NeonWorkbenchView : Grid
 
         // Floating Batch Dock
         batchCountText = NeonWidgets.Text("已选 0 项", 12.5, NeonPalette.DarkDockInk, FontWeights.SemiBold);
-        batchHiddenWarnText = NeonWidgets.Text("", 11.5, NeonPalette.DarkDockWarn);
-        batchHiddenWarnText.Margin = new Thickness(8, 0, 0, 0);
+        batchHiddenWarnText = NeonWidgets.Text("", 11.5, NeonPalette.DarkDockWarn, ellipsis: true);
+        batchHiddenWarnText.Margin = new Thickness(8, 0, 4, 0);
+        batchHiddenWarnText.VerticalAlignment = VerticalAlignment.Center;
         batchHiddenWarnText.Visibility = Visibility.Collapsed;
 
-        var batchInfo = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        batchInfo.Children.Add(batchCountText);
+        var batchInfo = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+        var reviewSelection = BuildBatchButton("查看已选", false, ReviewCheckedMods);
+        reviewSelection.Margin = new Thickness(0);
+        reviewSelection.Padding = new Thickness(7, 0, 7, 0);
+        reviewSelection.Content = batchCountText;
+        AutomationProperties.SetName(reviewSelection, "查看已选");
+        DockPanel.SetDock(reviewSelection, Dock.Left);
+        batchInfo.Children.Add(reviewSelection);
         batchInfo.Children.Add(batchHiddenWarnText);
 
         var batchBtns = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
@@ -1217,14 +1179,13 @@ internal sealed partial class NeonWorkbenchView : Grid
             RenderTransform = inspectorSlideTransform,
             Child = inspectorLayout
         };
-        AttachRoundedCornerClip(inspectorPane, 10.0);
+        NeonWidgets.AttachRoundedCornerClip(inspectorPane, 10.0);
         Grid.SetColumn(inspectorPane, 2);
         splitBodyGrid.Children.Add(inspectorPane);
 
         Grid.SetRow(splitBodyGrid, 1);
         workbenchStage.Children.Add(splitBodyGrid);
 
-        Grid.SetRow(workbenchStage, 1);
         mainStage.Children.Add(workbenchStage);
 
         Grid.SetRow(mainStage, 1);
@@ -1243,20 +1204,30 @@ internal sealed partial class NeonWorkbenchView : Grid
         footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var footerLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        footerScanStatus = NeonWidgets.Text("等待读取本地环境…", 11.5, NeonPalette.InkMuted);
-        footerLeft.Children.Add(footerScanStatus);
-        var sep = NeonWidgets.Text(" · ", 11.5, NeonPalette.InkMuted);
-        footerLeft.Children.Add(sep);
-        footerLeft.Children.Add(NeonWidgets.Text("所有文件改动均支持预览、备份与可逆回滚", 11.5, NeonPalette.InkMuted));
-        footerGrid.Children.Add(footerLeft);
+        footerScanStatus = NeonWidgets.Text("", 11.5, NeonPalette.InkMuted, ellipsis: true);
+        footerScanStatus.VerticalAlignment = VerticalAlignment.Center;
+        footerGrid.Children.Add(footerScanStatus);
 
+        // Keep the stale warning next to the single refresh action on every tab.
+        // The footer has a fixed height, so invalidating a scan never moves the row under the pointer.
+        watcherTitleText = NeonWidgets.Text("", 12, NeonPalette.AlertWarnInk, FontWeights.SemiBold);
+        watcherBanner = new Border
+        {
+            Margin = new Thickness(8, 0, 0, 0),
+            Padding = new Thickness(8, 3, 8, 3),
+            CornerRadius = new CornerRadius(5),
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = NeonPalette.AmberBg,
+            Child = watcherTitleText,
+            Visibility = Visibility.Collapsed
+        };
         footerRightStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         footerSimWatcherButton = BuildFooterLink("模拟外部改动", () => RequestSimulateExternalChange?.Invoke(),
             "在当前隔离测试目录触发一次外部文件变更以验证健康结论即时失效");
         footerSimWatcherButton.Visibility = Visibility.Collapsed;
         footerRightStack.Children.Add(footerSimWatcherButton);
         footerRightStack.Children.Add(BuildFooterLink("打开 mods 目录", () => RequestOpenModsFolder?.Invoke(), "打开当前游戏的 mods 文件夹"));
+        footerRightStack.Children.Add(watcherBanner);
         footerRescanButton = BuildFooterLink("刷新扫描", () => RequestRescanAndVerifyHealth?.Invoke(), "重新扫描本地清单与补丁健康状态");
         footerRightStack.Children.Add(footerRescanButton);
         Grid.SetColumn(footerRightStack, 1);
@@ -1640,6 +1611,15 @@ internal sealed partial class NeonWorkbenchView : Grid
         bool shouldShowReveal = snapshot.HasInventory && !snapshot.IsScanning && (!prevHadInventory || prevWasScanning);
 
         currentSnapshot = snapshot;
+        if (updateFeedback.Count > 0)
+        {
+            var targets = snapshot.AllRows.Where(r => r.HasUpdate).Select(TargetFor).ToHashSet();
+            foreach (var key in updateFeedback.Keys.Where(k => !targets.Contains(k)).ToArray())
+            {
+                DismissToastsByTag("update:" + key.Id);
+                updateFeedback.Remove(key);
+            }
+        }
 
         // Prune checked folders that no longer exist in inventory
         if (snapshot.HasInventory)
@@ -1734,6 +1714,11 @@ internal sealed partial class NeonWorkbenchView : Grid
         if (selectedModId != null)
             FinishInspectorCollapseImmediate(preserveScroll: false);
         lastTrackedGameRoot = root;
+        lastPatchScanTime = null;
+        expandedPatchReviews.Clear();
+        foreach (var key in updateFeedback.Keys) DismissToastsByTag("update:" + key.Id);
+        updateFeedback.Clear();
+        launchGateCollapsed = true;
         lastModEnabledById.Clear();
         pendingModFlipPrevState.Clear();
         recentlySingleToggledIds.Clear();
@@ -2203,7 +2188,8 @@ internal sealed partial class NeonWorkbenchView : Grid
         else if (issueCount > 0)
             loadRevealMetaText.Text = $" · {issueCount} 项待处理";
         else
-            loadRevealMetaText.Text = " · 全部就绪";
+            loadRevealMetaText.Text = s.IsLifecycleHealthValid && s.HardBlockCount == 0 && s.PendingPatchesCount == 0
+                ? " · 声明依赖已满足" : "";
 
         loadRevealPill.Margin = new Thickness(0, 0, 0, batchDockOpenLogical ? 76 : 18);
         NeonMotion.ShowFloatingRevealPill(
@@ -2275,6 +2261,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         toastHost.Children.Add(toastShadow);
         toastHost.Children.Add(toastCard);
 
+        if (tag != null) DismissToastsByTag(tag);
         while (toastRack.Children.Count >= 3)
             toastRack.Children.RemoveAt(0);
         toastRack.Children.Add(toastHost);
@@ -2301,6 +2288,11 @@ internal sealed partial class NeonWorkbenchView : Grid
                 timer.Interval = TimeSpan.FromMilliseconds(1600);
                 timer.Start();
             }
+        };
+        toastHost.Unloaded += (_, _) =>
+        {
+            dismissed = true;
+            timer.Stop();
         };
         toastHost.MouseLeftButtonUp += (_, _) => DismissToast();
         timer.Tick += (_, _) => DismissToast();
@@ -2482,8 +2474,8 @@ internal sealed partial class NeonWorkbenchView : Grid
         }
         else if (s.HardBlockCount > 0)
         {
-            ApplyLaunchButtonStyle(caution: true, label: $"仍有 {s.HardBlockCount} 项阻断");
-            launchButton.ToolTip = $"检测到 {s.HardBlockCount} 项依赖/版本阻断" +
+            ApplyLaunchButtonStyle(caution: true, label: "启动游戏");
+            launchButton.ToolTip = $"检测到 {s.HardBlockCount} 项启动阻断" +
                 (s.PendingPatchesCount > 0 ? $"；另有 {s.PendingPatchesCount} 项待核对补丁" : "") +
                 "。点击可查看阻断清单或直接启动。";
         }
@@ -2497,53 +2489,29 @@ internal sealed partial class NeonWorkbenchView : Grid
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-        // Watcher / Stale Health Banner (do not duplicate when full-pane initial scanning view is active)
-        bool showStaleBanner = s.GameRoot != null && (s.ModInventoryDirty || s.LifecycleStale) && !(s.IsScanning && !s.HasInventory);
-        watcherBanner.Visibility = showStaleBanner ? Visibility.Visible : Visibility.Collapsed;
-        if (showStaleBanner)
-        {
-            if (s.IsScanning)
-            {
-                watcherTitleText.Text = "正在扫描核验：";
-                watcherBodyText.Text = s.ScanStageText ?? "正在重新读取本地 MOD 清单与补丁健康状态，请稍候…";
-            }
-            else
-            {
-                watcherTitleText.Text = s.ModInventoryDirty ? "检测到外部文件变动：" : "补丁健康结论已过期：";
-                watcherBodyText.Text = !string.IsNullOrWhiteSpace(s.LifecycleStatus)
-                    ? s.LifecycleStatus
-                    : "mods 目录发生变化，旧的补丁健康结论已自动失效，请重新扫描核验。";
-            }
-        }
-        watcherRescanButton.Content = s.IsScanning ? "扫描中…" : "重新扫描并核验";
-        watcherRescanButton.IsEnabled = !s.IsScanning;
-        watcherRescanButton.Cursor = s.IsScanning ? Cursors.Arrow : Cursors.Hand;
-
-        // Quiet Footer
+        if (s.LastScanTime.HasValue) lastPatchScanTime = s.LastScanTime;
+        bool stale = s.GameRoot != null && (s.ModInventoryDirty || s.LifecycleStale) && !(s.IsScanning && !s.HasInventory);
+        watcherBanner.Visibility = stale ? Visibility.Visible : Visibility.Collapsed;
+        watcherTitleText.Text = s.IsScanning ? "正在重新核验…" : s.ModInventoryDirty
+            ? "检测到外部变动 · 需重新扫描" : "补丁健康结论已过期 · 待核验";
+        watcherBanner.ToolTip = s.IsScanning ? s.ScanStageText : s.LifecycleStatus;
+        footerRescanButton.Content = s.IsScanning ? "正在扫描…" : "刷新扫描";
+        footerRescanButton.IsEnabled = !s.IsScanning;
+        footerRescanButton.Cursor = s.IsScanning ? Cursors.Arrow : Cursors.Hand;
+        footerRescanButton.Foreground = stale ? NeonPalette.Amber : NeonPalette.InkSecondary;
         if (s.IsScanning)
-        {
             footerScanStatus.Text = s.ScanStageText ?? "正在扫描本地 MOD 清单与补丁状态…";
-            footerRescanButton.Content = "正在扫描…";
-            footerRescanButton.IsEnabled = false;
-            footerRescanButton.Cursor = Cursors.Arrow;
-        }
+        else if (s.GameRoot == null)
+            footerScanStatus.Text = "尚未选择游戏目录";
         else
         {
-            string timeLabel = s.LastScanTime.HasValue ? s.LastScanTime.Value.ToString("HH:mm:ss") : "尚未扫描";
-            string healthNote = s.GameRoot == null
-                ? "尚未选择游戏目录"
-                : s.ModInventoryDirty || s.LifecycleStale
-                    ? "检测到文件变化，健康结论已失效"
-                    : s.IsLifecycleHealthValid
-                        ? "清单完整 · 健康结论有效"
-                        : s.IsPatchScanValid
-                            ? "清单完整 · 待补丁健康核验"
-                            : "清单已读取 · 补丁待扫描";
-            footerScanStatus.Text = $"上次扫描：{timeLabel} · {healthNote}";
-            footerRescanButton.Content = "刷新扫描";
-            footerRescanButton.IsEnabled = true;
-            footerRescanButton.Cursor = Cursors.Hand;
+            string time = lastPatchScanTime is { } last ? $"上次扫描 {last:HH:mm:ss}" : "";
+            string status = !s.HasInventory ? "等待读取清单"
+                : stale ? "状态已变更" : s.IsLifecycleHealthValid ? "补丁核验完成"
+                : s.IsPatchScanValid ? "补丁待核验" : "补丁待扫描";
+            footerScanStatus.Text = time.Length > 0 ? $"{time}  ·  {status}" : status;
         }
+        footerScanStatus.ToolTip = footerScanStatus.Text;
     }
 
     void ApplyLaunchButtonStyle(bool caution, string label, bool disabled = false)
@@ -2624,80 +2592,50 @@ internal sealed partial class NeonWorkbenchView : Grid
             launchGateBorder.Background = NeonPalette.ReadyGateBg;
             launchGateBorder.BorderBrush = NeonPalette.SageReadyBorder;
 
-            // CRITICAL EPISTEMIC GUARD:
-            // NEVER display "校验通过" unless IsLifecycleHealthValid == true!
-            string metaText;
-            if (s.IsLifecycleHealthValid)
-            {
-                string retireExtra = s.RetirablePatchesCount > 0
-                    ? $"（另有 {s.RetirablePatchesCount} 项旧补丁可按需退役）"
-                    : "";
-                metaText = $"{s.EnabledModsCount} 项 MOD 已启用 · 全部声明依赖已满足 · {s.VerifiedInstalledPatchesCount} 项修复校验通过{retireExtra}";
-            }
-            else if (s.LifecycleScanning)
-            {
-                metaText = $"{s.EnabledModsCount} 项 MOD 已启用 · 全部声明依赖已满足 · {s.ScanStageText ?? "正在核验补丁健康…"}";
-            }
-            else if (s.LifecycleStale || s.ModInventoryDirty)
-            {
-                metaText = $"{s.EnabledModsCount} 项 MOD 已启用 · 全部声明依赖已满足 · 旧健康结论已撤下，需重新扫描核验";
-            }
-            else
-            {
-                metaText = $"{s.EnabledModsCount} 项 MOD 已启用 · 全部声明依赖已满足 · 尚未执行补丁健康核验";
-            }
-
-            string title = s.IsLifecycleHealthValid ? "当前环境就绪" : "声明依赖已满足";
-            var readyRow = BuildGateHeaderRow(
+            // Only a current lifecycle report can assert that a fix passed verification.
+            string status = s.IsScanning ? "正在核验补丁…"
+                : s.IsLifecycleHealthValid ? $"{s.VerifiedInstalledPatchesCount} 项修复校验通过" +
+                    (s.RetirablePatchesCount > 0 ? $" · {s.RetirablePatchesCount} 项可退役" : "")
+                : "补丁待核验";
+            launchGateStack.Children.Add(BuildGateHeaderRow(
                 s.LifecycleStale || s.ModInventoryDirty || s.IsScanning ? NeonTone.Amber : NeonTone.Sage,
-                title,
-                metaText,
-                s.IsScanning ? "扫描中…" : "重新扫描",
-                () => RequestRescanAndVerifyHealth?.Invoke(),
-                padding: new Thickness(15, 9, 15, 9),
-                rightNote: "仅覆盖清单声明与已收录补丁",
-                actionDisabled: s.IsScanning,
-                pulseLamp: s.IsScanning);
-            launchGateStack.Children.Add(readyRow);
+                "声明依赖已满足", $"已启用 {s.EnabledModsCount} 项 MOD  ·  {status}",
+                null, null, padding: new Thickness(15, 12, 15, 12), pulseLamp: s.IsScanning));
             return;
         }
 
-        // Diagnostic Unfold State (Blocked or Advisory — stays crisp & shadow-free like other status bands)
         bool blocked = s.GateMode == NeonGateMode.Blocked;
-        launchGateBorder.Background = NeonPalette.BgSurface;
-        launchGateBorder.BorderBrush = blocked ? NeonPalette.CinnabarBorder : NeonPalette.AmberBorder;
-
-        string headerTitle = blocked
-            ? (s.HardBlockCount > 0 && s.Faults.Length > s.HardBlockCount
-                ? $"开局前建议处理 {s.HardBlockCount} 项阻断与 {s.Faults.Length - s.HardBlockCount} 项补丁提醒"
-                : $"开局前建议处理 {s.Faults.Length} 项问题")
-            : $"依赖正常 · 另有 {s.Faults.Length} 项补丁待处理";
-        string headerSub = launchGateCollapsed
-            ? "已收起详情 · 点右侧「展开详情」可定位阻断与修复入口。"
-            : blocked
-                ? "点任一项直接定位因果链与修复入口，全部处理后此提示带将自动收起为就绪状态。"
-                : "基础依赖均已满足，建议开局前先核对下方修复补丁。";
-
+        launchGateBorder.Background = blocked ? NeonPalette.ChipDangerBg : NeonPalette.BgSurface;
+        launchGateBorder.BorderBrush = NeonPalette.BorderSubtle;
+        var first = s.Faults.FirstOrDefault(f => f.BlocksLaunch);
         int cols = ComputeLaunchGateColumns(s.Faults.Length);
         lastLaunchGateCols = cols;
-
+        bool hasTarget = first?.FocusModId is { } id &&
+            s.AllRows.Any(r => r.Mod.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        string title = blocked ? $"{s.HardBlockCount} 项启动阻断" : "声明依赖已满足";
+        string subtitle = first?.Description ?? $"{s.PendingPatchesCount} 项补丁待核对，不影响启动检查";
+        string action = !blocked || first?.NavigateTab == "patches" ? "核对补丁"
+            : hasTarget ? "定位处理" : "查看原因";
         launchGateStack.Children.Add(BuildGateHeaderRow(
-            blocked ? NeonTone.Cinnabar : NeonTone.Amber,
-            headerTitle,
-            headerSub,
-            s.IsScanning ? "扫描中…" : "重新扫描",
-            () => RequestRescanAndVerifyHealth?.Invoke(),
-            padding: new Thickness(15, 11, 15, 11),
+            blocked ? NeonTone.Cinnabar : NeonTone.Sage, title, subtitle, action,
+            () =>
+            {
+                if (!blocked || first?.NavigateTab == "patches") SwitchTab("patches");
+                else if (hasTarget) FocusMod(first!.FocusModId!);
+                else ShowInventoryIssues(first);
+            },
+            padding: new Thickness(15, 8, 12, 8),
+            primaryAction: blocked,
             actionDisabled: s.IsScanning,
             pulseLamp: s.IsScanning,
-            onToggleCollapse: () =>
+            onToggleCollapse: blocked && s.Faults.Length > 1 ? () =>
             {
                 launchGateCollapsed = !launchGateCollapsed;
-                if (currentSnapshot != null) RenderLaunchGate(currentSnapshot, animateChips: false);
-            },
+                if (currentSnapshot != null) RenderLaunchGate(currentSnapshot, animateChips: !launchGateCollapsed);
+            } : null,
             isCollapsed: launchGateCollapsed));
 
-        if (launchGateCollapsed)
+        if (!blocked || launchGateCollapsed || s.Faults.Length <= 1)
             return;
 
         // Surgical Fault Chips (responsive 1–3 column UniformGrid so text stays legible at 125% DPI)
@@ -2712,18 +2650,21 @@ internal sealed partial class NeonWorkbenchView : Grid
         {
             var chip = BuildFaultChip(s.Faults[i]);
             int col = i % cols;
-            int row = i / cols;
             bool hasMoreRows = (i / cols) < ((s.Faults.Length - 1) / cols);
             chip.Margin = new Thickness(
                 col == 0 ? 0 : 4,
-                row == 0 ? 0 : 0,
+                0,
                 col == cols - 1 ? 0 : 4,
                 hasMoreRows ? 8 : 0);
             if (animateChips)
                 NeonMotion.PlayCascadeReveal(this, chip, i, maxAnimated: 4);
             ug.Children.Add(chip);
         }
-        launchGateStack.Children.Add(ug);
+        launchGateStack.Children.Add(new ScrollViewer
+        {
+            MaxHeight = 160, Content = ug, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        });
     }
 
     int ComputeLaunchGateColumns(int count)
@@ -2738,10 +2679,9 @@ internal sealed partial class NeonWorkbenchView : Grid
         NeonTone beaconTone,
         string title,
         string subtitle,
-        string actionLabel,
-        Action onAction,
+        string? actionLabel,
+        Action? onAction,
         Thickness padding,
-        string? rightNote = null,
         bool primaryAction = false,
         bool actionDisabled = false,
         bool pulseLamp = false,
@@ -2778,19 +2718,12 @@ internal sealed partial class NeonWorkbenchView : Grid
         grid.Children.Add(left);
 
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
-        if (rightNote != null)
-        {
-            var noteTb = NeonWidgets.Text(rightNote, 11.5, NeonPalette.InkMuted);
-            noteTb.VerticalAlignment = VerticalAlignment.Center;
-            noteTb.Margin = new Thickness(0, 0, 8, 0);
-            right.Children.Add(noteTb);
-        }
-
+        if (onAction == null) return grid;
         if (onToggleCollapse != null)
         {
             var toggleBtn = new Button
             {
-                Content = isCollapsed ? "展开详情 ▾" : "收起 ▴",
+                Content = isCollapsed ? "全部问题 ▾" : "收起 ▴",
                 Height = 24,
                 Padding = new Thickness(8, 0, 8, 0),
                 Margin = new Thickness(0, 0, 4, 0),
@@ -2833,6 +2766,19 @@ internal sealed partial class NeonWorkbenchView : Grid
         Grid.SetColumn(right, 1);
         grid.Children.Add(right);
         return grid;
+    }
+
+    void ShowInventoryIssues(NeonFaultChip? fault)
+    {
+        if (fault == null) return;
+        var lines = (fault.InventoryIssues ?? [fault.Description])
+            .Select(issue => new NeonDiffLine("del", fault.Kicker, issue)).ToArray();
+        OpenTransactionModal(new NeonTransactionConfig(
+            Title: fault.Kicker, Subtitle: "核对下方信息后，可在底部刷新扫描。",
+            GameRunning: false, BlockedReason: null, AutoSnapshotNote: null, BoundaryNote: null,
+            Token: "", Groups: [], ConfirmLabel: "", CancelLabel: "关闭",
+            FootNote: "仅查看，不会修改文件。", IsReadOnlyDiagnostic: true,
+            ImpactGroups: [new NeonDiffGroup($"待检查 · {lines.Length} 项", lines)]));
     }
 
     Button BuildFaultChip(NeonFaultChip fault)
@@ -2954,7 +2900,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             else if (!string.IsNullOrEmpty(fault.NavigateTab))
                 SwitchTab(fault.NavigateTab);
             else
-                RequestRescanAll?.Invoke();
+                ShowInventoryIssues(fault);
         };
         return btn;
     }
@@ -3315,6 +3261,10 @@ internal sealed partial class NeonWorkbenchView : Grid
         }
         else
         {
+            // Only user-initiated filtering should dismiss the inspector. A scan or inline
+            // toggle can temporarily change whether its target matches the current filter.
+            if (neonExplicitPage && selectedModId != null && !filtered.Any(row => IsModSelected(row.Mod.Id)))
+                CloseInspector();
             listSummaryMeta.Text = $"显示 {filtered.Length} / {currentSnapshot.AllRows.Length} 项";
             RenderModList(filtered, cascadeReveal: cascadeReveal);
             UpdateBatchDock(filtered);
@@ -3372,9 +3322,9 @@ internal sealed partial class NeonWorkbenchView : Grid
         : NeonPalette.BgHover;
 
     static Brush ComputeRowAccentBrush(bool isSelected, bool hasDanger, bool hasWarn) =>
-        hasDanger ? NeonPalette.Cinnabar
+        isSelected ? NeonPalette.Sage
+        : hasDanger ? NeonPalette.Cinnabar
         : hasWarn ? NeonPalette.Amber
-        : isSelected ? NeonPalette.Sage
         : Brushes.Transparent;
 
     void UpdateRowSelectionVisualsOnly()
@@ -3393,15 +3343,17 @@ internal sealed partial class NeonWorkbenchView : Grid
     static void PopulateRowSubText(StackPanel subRow, NeonWorkbenchRow row)
     {
         subRow.Children.Clear();
-        subRow.Children.Add(NeonWidgets.Text("v" + NeonVersionDiff.StripPrefix(row.Mod.Version), 11.5, NeonPalette.InkSecondary, mono: true));
+        string source = row.WorkshopId.HasValue
+            ? row.GitHubRepo != null ? "GitHub / 创意工坊" : "创意工坊"
+            : row.SourceMuted;
+        subRow.ToolTip = $"{row.Mod.Id}  ·  {row.Mod.Author}\n{row.SourceMuted}";
+        subRow.Children.Add(NeonWidgets.Text("v" + NeonVersionDiff.StripPrefix(row.Mod.Version), 11.5, NeonPalette.InkMuted, mono: true));
         AddSubSep(subRow);
-        subRow.Children.Add(NeonWidgets.Text(string.IsNullOrWhiteSpace(row.Mod.Author) ? "未知作者" : row.Mod.Author, 12, NeonPalette.InkMuted));
-        AddSubSep(subRow);
-        subRow.Children.Add(NeonWidgets.Text(row.SourceMuted, 12, NeonPalette.InkMuted));
+        subRow.Children.Add(NeonWidgets.Text(source, 11.5, NeonPalette.InkMuted));
         if (!row.Mod.Enabled)
         {
             AddSubSep(subRow);
-            subRow.Children.Add(NeonWidgets.Text("已移入停用保留区", 12, NeonPalette.InkSecondary));
+            subRow.Children.Add(NeonWidgets.Text("已停用", 11.5, NeonPalette.InkSecondary));
         }
     }
 
@@ -3516,7 +3468,7 @@ internal sealed partial class NeonWorkbenchView : Grid
         var contentGrid = new Grid
         {
             Margin = new Thickness(11, 10, 14, 10),
-            Opacity = row.Mod.Enabled ? 1.0 : 0.72
+            Opacity = row.Mod.Enabled || row.HasDanger ? 1.0 : 0.9
         };
         contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // CheckBox
         contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // Category Emblem
@@ -3547,12 +3499,8 @@ internal sealed partial class NeonWorkbenchView : Grid
         Grid.SetColumn(emblemHost, 1);
         contentGrid.Children.Add(emblemHost);
 
-        // 3. Identity Column (Name + ID inline; Version · Author · Source · Disabled note)
+        // Keep the selectable name on its own line. Full metadata is in the tooltip and inspector.
         var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
-
-        var titleGrid = new Grid();
-        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var separatorStyle = FindResource("NeonMenuSeparator");
         outer.ContextMenu.Resources[typeof(Separator)] = separatorStyle;
@@ -3569,16 +3517,8 @@ internal sealed partial class NeonWorkbenchView : Grid
             VerticalAlignment = VerticalAlignment.Bottom,
             ContextMenu = outer.ContextMenu
         };
-        titleGrid.Children.Add(nameTb);
-
-        var idTb = NeonWidgets.Text(row.Mod.Id, 11, NeonPalette.InkMuted, mono: true, ellipsis: true);
-        idTb.Margin = new Thickness(8, 0, 0, 1);
-        idTb.MaxWidth = 190;
-        idTb.HorizontalAlignment = HorizontalAlignment.Left;
-        idTb.VerticalAlignment = VerticalAlignment.Bottom;
-        Grid.SetColumn(idTb, 1);
-        titleGrid.Children.Add(idTb);
-        identity.Children.Add(titleGrid);
+        nameTb.HorizontalAlignment = HorizontalAlignment.Left;
+        identity.Children.Add(nameTb);
 
         var subRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
         PopulateRowSubText(subRow, row);
@@ -3688,7 +3628,6 @@ internal sealed partial class NeonWorkbenchView : Grid
             ContentGrid = contentGrid,
             EmblemHost = emblemHost,
             NameText = nameTb,
-            IdText = idTb,
             SubRow = subRow,
             SignalsHost = signalsHost,
             LockChipHost = lockChipHost,
@@ -3864,7 +3803,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             NeonMotion.AnimateRowBackground(this, visual.Outer, targetBg, 90);
         }
 
-        visual.ContentGrid.Opacity = row.Mod.Enabled ? 1.0 : 0.72;
+        visual.ContentGrid.Opacity = row.Mod.Enabled || row.HasDanger ? 1.0 : 0.9;
         visual.Check.IsChecked = checkedModFolders.Contains(row.Mod.Folder);
         AutomationProperties.SetName(visual.Check, "勾选 " + row.Mod.Name);
 
@@ -3878,7 +3817,6 @@ internal sealed partial class NeonWorkbenchView : Grid
             visual.NameText.Text = row.Mod.Name;
         visual.NameText.ToolTip = row.Mod.Name;
         visual.NameText.Foreground = row.Mod.Enabled ? NeonPalette.InkPrimary : NeonPalette.InkSecondary;
-        visual.IdText.Text = row.Mod.Id;
         PopulateRowSubText(visual.SubRow, row);
 
         if (forceSignalsUpdate ||
@@ -4017,7 +3955,7 @@ internal sealed partial class NeonWorkbenchView : Grid
                 toolTip: row.OwnOtherIssue.Message));
         }
 
-        if (row.CausingVersionMismatch != null)
+        else if (row.CausingVersionMismatch != null)
         {
             AddSignal(NeonWidgets.CreateVersionDiffPill(
                 row.CausingVersionMismatch.ActualVersion,
@@ -4035,7 +3973,7 @@ internal sealed partial class NeonWorkbenchView : Grid
                 toolTip: $"版本要求来源：{row.OwnVersionMismatch.SourceNote}"));
         }
 
-        if (row.HasUpdate)
+        else if (row.HasUpdate)
         {
             string label = row.GitHubResult?.Status == "有更新" && row.GitHubResult.LatestVersion.Length > 0
                 ? "↑ v" + NeonVersionDiff.StripPrefix(row.GitHubResult.LatestVersion)
@@ -4061,69 +3999,10 @@ internal sealed partial class NeonWorkbenchView : Grid
 
     internal static string FormatDependentLockShortLabel(NeonWorkbenchRow row)
     {
-        static string StripBasePrefix(string raw)
-        {
-            string s = NeonWidgets.ShortDisplayName(raw);
-            int cut = s.IndexOfAny(['：', ':', '（', '(', '/', ' ']);
-            if (cut > 0) s = s[..cut].Trim();
-            return s;
-        }
-
-        static string CompactName(string raw, string selfBase)
-        {
-            string s = NeonWidgets.ShortDisplayName(raw);
-            string sBase = StripBasePrefix(raw);
-            if (!string.IsNullOrEmpty(selfBase) &&
-                (s.Equals(selfBase, StringComparison.OrdinalIgnoreCase) ||
-                 sBase.Equals(selfBase, StringComparison.OrdinalIgnoreCase)))
-            {
-                int dot = raw.IndexOf('·');
-                if (dot >= 0 && dot + 1 < raw.Length)
-                    s = raw[(dot + 1)..].Trim();
-            }
-            int cut = s.IndexOfAny(['：', ':', '（', '(', '/', ' ']);
-            if (cut > 0) s = s[..cut].Trim();
-            if (s.Length > 4) s = s[..4];
-            return s;
-        }
-
-        string selfBase = StripBasePrefix(row.Mod.Name);
-        var activeEdges = row.InboundEdges
+        int count = row.InboundEdges
             .Where(e => e.Dependent.Enabled && !e.Dependent.Id.Equals(row.Mod.Id, StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-
-        var activeNormalMods = activeEdges
-            .Where(e => !ModPresentation.IsIndependentPatch(e.Dependent))
-            .Select(e => CompactName(e.Dependent.Name, selfBase))
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(n => n.Length)
-            .ThenBy(n => n, StringComparer.CurrentCultureIgnoreCase)
-            .ToArray();
-
-        int totalActive = activeEdges
-            .Select(e => e.Dependent.Id)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Count();
-
-        if (activeNormalMods.Length > 0)
-            return totalActive == 1 ? $"{activeNormalMods[0]}正在使用" : $"{activeNormalMods[0]}等正在使用";
-
-        if (totalActive > 0)
-            return totalActive == 1 ? "1 项补丁正在使用" : $"{totalActive} 项补丁正在使用";
-
-        if (!string.IsNullOrWhiteSpace(row.ToggleBlockReason))
-        {
-            int idx = row.ToggleBlockReason.IndexOf('：');
-            if (idx >= 0 && idx + 1 < row.ToggleBlockReason.Length)
-            {
-                string[] parts = row.ToggleBlockReason[(idx + 1)..]
-                    .Split('、', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                if (parts.Length == 1) return $"{CompactName(parts[0], selfBase)}正在使用";
-                if (parts.Length > 1) return $"{CompactName(parts[0], selfBase)}等正在使用";
-            }
-        }
-        return "依赖项正在使用";
+            .Select(e => e.Dependent.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        return count > 0 ? $"{count} 项正在使用" : "依赖项正在使用";
     }
 
     Button BuildInlineLockPill(string label, string toolTip, Action onClick)
@@ -4136,7 +4015,7 @@ internal sealed partial class NeonWorkbenchView : Grid
             lf.ToolTip = null;
         }
         inner.Children.Add(lockIcon);
-        var tb = NeonWidgets.Text(label, 11, NeonPalette.Amber, FontWeights.Medium, ellipsis: true);
+        var tb = NeonWidgets.Text(label, 11, NeonPalette.InkMuted, FontWeights.Medium, ellipsis: true);
         tb.MaxWidth = 128;
         tb.VerticalAlignment = VerticalAlignment.Center;
         inner.Children.Add(tb);
@@ -4146,13 +4025,13 @@ internal sealed partial class NeonWorkbenchView : Grid
             Content = inner,
             Height = 22,
             Padding = new Thickness(6, 0, 7, 0),
-            Background = NeonPalette.AmberBg,
-            BorderBrush = NeonPalette.AmberBorder,
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(1),
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center,
             ToolTip = $"{toolTip}\n点击查看完整依赖列表",
-            Template = CreateRoundedButtonTemplate(4, NeonPalette.AmberHoverBg, NeonPalette.AmberBorder)
+            Template = CreateRoundedButtonTemplate(4, NeonPalette.BgWell, Brushes.Transparent)
         };
         AutomationProperties.SetName(btn, label + "，查看依赖列表");
         btn.Click += (_, e) =>
@@ -4166,12 +4045,7 @@ internal sealed partial class NeonWorkbenchView : Grid
     public void SelectModAndShowDependents(string modId)
     {
         SelectMod(modId);
-        // Ensure causal chain ("依赖它的模组与补丁") is cleanly in view when jumping from a dependency lock pill
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (selectedModId != null && selectedModId.Equals(modId, StringComparison.OrdinalIgnoreCase))
-                inspectorScroll.ScrollToVerticalOffset(Math.Min(110, inspectorScroll.ScrollableHeight));
-        }), DispatcherPriority.Loaded);
+        RevealDependents();
     }
 
     static void AddSubSep(Panel panel)
@@ -4708,26 +4582,58 @@ internal sealed partial class NeonWorkbenchView : Grid
         }
     }
 
+    const string BatchHidden = "当前被筛选隐藏";
+    const string BatchOtherPage = "位于其他页";
+    const string BatchUnrevealed = "本页尚未展开";
+
+    internal Dictionary<string, string> BatchLocations(NeonWorkbenchRow[]? filtered = null)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (currentSnapshot == null) return result;
+        filtered ??= NeonWorkbenchBuilder.FilterAndSort(currentSnapshot.AllRows, activeFilter, searchBox.Text, sortBy);
+        foreach (var row in currentSnapshot.AllRows) result[row.Mod.Folder] = BatchHidden;
+        foreach (var row in filtered) result[row.Mod.Folder] = BatchOtherPage;
+        for (int i = 0; i < neonFullPage.Length; i++)
+            result[neonFullPage[i].Mod.Folder] = i < neonRevealedCount ? "" : BatchUnrevealed;
+        return result;
+    }
+
+    void ReviewCheckedMods()
+    {
+        if (currentSnapshot == null) return;
+        var locations = BatchLocations();
+        var lines = currentSnapshot.AllRows.Where(row => checkedModFolders.Contains(row.Mod.Folder))
+            .OrderByDescending(row => locations[row.Mod.Folder].Length > 0)
+            .Select(row => new NeonDiffLine(row.Mod.Enabled ? "add" : "skip",
+                row.Mod.Enabled ? "已启用" : "已停用", row.Mod.Name, locations[row.Mod.Folder], row.Mod.Id))
+            .ToArray();
+        OpenTransactionModal(new NeonTransactionConfig(
+            Title: $"已选 {lines.Length} 个 MOD",
+            Subtitle: "优先显示当前列表中看不到的勾选项，返回列表可调整选择。",
+            GameRunning: false, BlockedReason: null, AutoSnapshotNote: null, BoundaryNote: null,
+            Token: "", Groups: [], ConfirmLabel: "", CancelLabel: "返回列表",
+            FootNote: "仅核对选择，未执行批量操作。",
+            ImpactGroups: [new NeonDiffGroup("已选 MOD 与当前状态", lines)]));
+    }
+
     void UpdateBatchDock(NeonWorkbenchRow[] visible)
     {
         int totalChecked = checkedModFolders.Count;
         bool show = totalChecked > 0 && workbenchMode == "list";
         if (show)
         {
-            var visibleSet = visible.Select(r => r.Mod.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            int hidden = checkedModFolders.Count(f => !visibleSet.Contains(f));
-            var pageFolders = neonFullPage.Select(r => r.Mod.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            int onOtherPages = visible.Count(r => checkedModFolders.Contains(r.Mod.Folder) && !pageFolders.Contains(r.Mod.Folder));
-            int unrevealed = neonFullPage.Skip(neonRevealedCount)
-                .Count(r => visibleSet.Contains(r.Mod.Folder) && checkedModFolders.Contains(r.Mod.Folder));
-            batchCountText.Text = $"已选 {totalChecked} 项";
+            var locations = BatchLocations(visible);
+            batchCountText.Text = $"查看已选 {totalChecked} 项 ›";
             var parts = new List<string>();
-            if (hidden > 0) parts.Add($"{hidden} 项当前被筛选隐藏");
-            if (onOtherPages > 0) parts.Add($"{onOtherPages} 项位于其他页");
-            if (unrevealed > 0) parts.Add($"{unrevealed} 项本页尚未展开");
+            foreach (string label in new[] { BatchHidden, BatchOtherPage, BatchUnrevealed })
+            {
+                int count = checkedModFolders.Count(f => locations.GetValueOrDefault(f) == label);
+                if (count > 0) parts.Add($"{count} 项{label}");
+            }
             if (parts.Count > 0)
             {
-                batchHiddenWarnText.Text = $"（含 {string.Join(" · ", parts)}）";
+                batchHiddenWarnText.Text = string.Join(" · ", parts);
+                batchHiddenWarnText.ToolTip = batchHiddenWarnText.Text;
                 batchHiddenWarnText.Visibility = Visibility.Visible;
             }
             else
@@ -4779,6 +4685,25 @@ internal sealed partial class NeonWorkbenchView : Grid
         }
     }
 
+    static string? FirstLaunchBlocker(NeonWorkbenchSnapshot snapshot)
+    {
+        var ids = snapshot.AllRows.Select(r => r.Mod.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return snapshot.Faults.FirstOrDefault(f => f.BlocksLaunch && f.FocusModId != null && ids.Contains(f.FocusModId))?.FocusModId;
+    }
+
+    void FocusLaunchBlocker()
+    {
+        SwitchTab("workbench");
+        if (currentSnapshot is not { } snapshot) return;
+        if (FirstLaunchBlocker(snapshot) is { } modId)
+            FocusMod(modId);
+        else if (snapshot.Faults.FirstOrDefault(f => f.BlocksLaunch) is { } fault)
+        {
+            if (fault.NavigateTab is { } tab) SwitchTab(tab);
+            else ShowInventoryIssues(fault);
+        }
+    }
+
     void OnLaunchClicked()
     {
         if (currentSnapshot == null || currentSnapshot.GameRoot == null)
@@ -4800,27 +4725,42 @@ internal sealed partial class NeonWorkbenchView : Grid
         }
         if (currentSnapshot.HardBlockCount > 0)
         {
-            var lines = currentSnapshot.Faults.Select(f => new NeonDiffLine(
-                f.Severity == NeonTone.Cinnabar ? "del" : "mod",
-                f.Kicker,
-                f.Description,
-                "建议处理后再开局")).ToArray();
+            var snapshot = currentSnapshot;
+            var blockers = snapshot.Faults.Where(f => f.BlocksLaunch)
+                .SelectMany(f => (f.InventoryIssues ?? [f.Description]).Select(description =>
+                    new NeonDiffLine(f.Severity == NeonTone.Cinnabar ? "del" : "mod", f.Kicker, description)))
+                .ToArray();
+            var target = FirstLaunchBlocker(snapshot);
+            var reminders = snapshot.Faults.SelectMany(f => f.PatchReminders ?? [])
+                .Select(p => new NeonDiffLine("skip", p.StatusLabel, p.Name)).ToArray();
+            var other = reminders.Length == 0 ? null : new Expander
+            {
+                Header = NeonWidgets.Text($"其他提醒 · {reminders.Length} 项补丁，不计入阻断", 12, NeonPalette.InkSecondary),
+                Content = NeonWidgets.CreateDiffBox(this, new NeonDiffGroup("可在「补丁」页核对", reminders)),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                IsExpanded = false
+            };
+
             OpenTransactionModal(new NeonTransactionConfig(
-                Title: "当前仍有依赖或版本阻断，确定直接启动游戏？",
-                Subtitle: $"将启动 {currentSnapshot.GameRoot}\\SlayTheSpire2.exe",
-                GameRunning: false,
-                BlockedReason: null,
-                AutoSnapshotNote: null,
-                BoundaryNote: "上述问题可能造成部分 MOD 无法加载或报错，建议先在工作台处理后再开局。",
-                Token: "PREFLIGHT",
-                Groups: [new NeonDiffGroup($"检测到 {currentSnapshot.HardBlockCount} 项可能影响加载的问题", lines)],
-                ConfirmLabel: "忽略提醒，直接启动",
-                CancelLabel: "先回去处理",
-                Danger: false,
-                FootNote: "直接启动不会修改任何游戏或 MOD 文件。",
-                OnConfirmAsync: () => { RequestLaunchGame?.Invoke(); return Task.CompletedTask; },
-                PlainSummary: $"当前还有 {currentSnapshot.HardBlockCount} 项未处理的依赖或版本问题，直接启动可能导致对应 MOD 无法生效或报错。",
-                ExpandTechnicalDetailsByDefault: true));
+                Title: $"启动前还有 {snapshot.HardBlockCount} 项阻断",
+                Subtitle: "直接启动可能导致部分 MOD 无法加载或报错。可先到工作台查看原因。",
+                GameRunning: false, BlockedReason: null, AutoSnapshotNote: null,
+                BoundaryNote: null, Token: "", Groups: [],
+                ConfirmLabel: target is { Length: <= 14 } ? $"去处理 {target}" : "去处理阻断",
+                FootNote: "查看问题不会下载更新或改动文件。",
+                OnConfirmAsync: () => { FocusLaunchBlocker(); return Task.CompletedTask; },
+                ImpactGroups: [new NeonDiffGroup($"可能影响加载 · {blockers.Length} 项阻断", blockers)],
+                CustomContent: other,
+                SecondaryAction: ("仍要启动", () =>
+                {
+                    if (currentSnapshot is not { GameRunning: false, IsScanning: false, HasInventory: true } current ||
+                        !string.Equals(current.GameRoot, snapshot.GameRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ShowToast("游戏目录或运行状态已变化，请重新检查后再启动。", NeonTone.Amber);
+                        return;
+                    }
+                    RequestLaunchGame?.Invoke();
+                })));
             return;
         }
         RequestLaunchGame?.Invoke();
@@ -5129,24 +5069,6 @@ internal sealed partial class NeonWorkbenchView : Grid
     // ========================================================================
     // SHARED CONTROL TEMPLATES
     // ========================================================================
-
-    static void AttachRoundedCornerClip(Border target, double radius)
-    {
-        void UpdateClip()
-        {
-            double w = target.ActualWidth;
-            double h = target.ActualHeight;
-            if (w <= 0 || h <= 0)
-            {
-                target.Clip = null;
-                return;
-            }
-            var geo = new RectangleGeometry(new Rect(0, 0, w, h), radius, radius);
-            geo.Freeze();
-            target.Clip = geo;
-        }
-        target.SizeChanged += (_, _) => UpdateClip();
-    }
 
     static readonly Dictionary<(double Radius, Brush HoverBg, Brush HoverBorder), ControlTemplate> CachedRoundedButtonTemplates = new();
     static readonly ControlTemplate CachedFilterPillTemplate = BuildFilterPillTemplate();

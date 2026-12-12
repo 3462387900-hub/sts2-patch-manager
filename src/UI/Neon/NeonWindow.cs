@@ -372,6 +372,11 @@ public partial class MainWindow
         view.RequestPreviewToggleMod += mod => _ = NeonPreviewToggleModAsync(mod);
         view.RequestDirectToggleMod += (mod, contextModId) => _ = NeonDirectToggleModAsync(mod, contextModId);
         view.RequestPreviewUpdateMod += mod => _ = NeonPreviewUpdateModAsync(mod);
+        view.RequestModReleasePage += repo =>
+        {
+            if (GitHubModUpdates.TryNormalize(repo, out var normalized) && normalized == repo)
+                OpenUrl($"https://github.com/{normalized}/releases");
+        };
         view.RequestCheckModUpdate += mod => _ = NeonCheckSingleModUpdateAsync(mod);
         view.RequestQuickBindGitHub += (mod, repo) =>
         {
@@ -502,50 +507,59 @@ public partial class MainWindow
         int skippedCount = preview.Reviews.Count(r => r.State == "跳过");
         int actionableCount = preview.ExecutionOrder.Count;
 
+        var locations = neonWorkbenchView.BatchLocations();
+        var orderedReviews = preview.Reviews.Where(r => r.State != "跳过")
+            .ToDictionary(r => r.Folder, StringComparer.OrdinalIgnoreCase);
+        var impact = new List<NeonDiffGroup>();
         var groups = new List<NeonDiffGroup>();
-        var execLines = preview.Reviews
-            .Where(r => r.State != "跳过")
-            .Select(r => new NeonDiffLine(
-                r.State == "需复核" ? "mod" : "add",
-                r.State,
-                r.Name,
-                r.Explanation))
-            .ToArray();
-        if (execLines.Length > 0)
-            groups.Add(new NeonDiffGroup($"将按依赖顺序依次{verb}（{execLines.Length} 项）", execLines));
+        string Note(string folder, string reason)
+        {
+            string where = locations.GetValueOrDefault(folder, "当前列表不可见");
+            return where.Length == 0 ? reason : reason.Length == 0 ? where : $"{where} · {reason}";
+        }
+        if (actionableCount > 0)
+        {
+            var steps = preview.ExecutionOrder.Select((step, index) => new NeonDiffLine(
+                enable && !step.PreviewDeferred ? "add" : "mod",
+                $"{index + 1} · {verb}", step.Mod.Name,
+                Note(step.Mod.Folder, step.PreviewDeferred ? "前序操作完成后需再复核" : ""), step.Mod.Id)).ToArray();
+            impact.Add(new NeonDiffGroup($"将按以下顺序{verb} · {actionableCount} 项", steps));
+            var checks = preview.ExecutionOrder.Select(step => orderedReviews[step.Mod.Folder])
+                .Select(r => new NeonDiffLine(r.State == "需复核" ? "mod" : "add", r.State, r.Name,
+                    Path.GetRelativePath(root, r.Folder) + Environment.NewLine + r.Explanation))
+                .ToArray();
+            groups.Add(new NeonDiffGroup("依赖顺序与逐项检查", checks));
+        }
+        if (skippedCount > 0)
+        {
+            var skipped = preview.Reviews.Where(r => r.State == "跳过")
+                .Select(r => new NeonDiffLine("skip", "跳过", r.Name, Note(r.Folder, r.Explanation))).ToArray();
+            impact.Add(new NeonDiffGroup($"保持原状 · 跳过 {skippedCount} 项", skipped));
+        }
 
-        var skipLines = preview.Reviews
-            .Where(r => r.State == "跳过")
-            .Select(r => new NeonDiffLine("skip", "跳过", r.Name, r.Explanation))
-            .ToArray();
-        if (skipLines.Length > 0)
-            groups.Add(new NeonDiffGroup($"安全保护跳过（{skipLines.Length} 项）", skipLines));
-
-        string plainSummary = actionableCount == 0
-            ? $"所选 {selected.Length} 个 MOD 当前均无法直接{verb}（已全部触发安全保护跳过，详见下方明细）。"
-            : enable
-                ? $"将按依赖顺序恢复启用 {actionableCount} 个 MOD" +
-                  (deferredCount > 0 ? $"（其中 {deferredCount} 项在前置启用后自动复核）" : "") +
-                  (skippedCount > 0 ? $"，另外 {skippedCount} 项因保护规则跳过" : "") + "。不会修改游戏本体与存档。"
-                : $"将按依赖顺序停用 {actionableCount} 个 MOD 并完整移入停用保留区（不删除文件）" +
-                  (deferredCount > 0 ? $"，其中 {deferredCount} 项将在下游停用后自动复核" : "") +
-                  (skippedCount > 0 ? $"；另外 {skippedCount} 项因仍被依赖或其他规则跳过" : "") + "。";
+        int hiddenTargets = preview.ExecutionOrder.Count(step =>
+            !locations.TryGetValue(step.Mod.Folder, out var location) || location.Length > 0);
+        string? plainSummary = actionableCount == 0 ? null :
+            (hiddenTargets > 0 ? $"将{verb}的目标中有 {hiddenTargets} 项不在当前列表。" : "") +
+            (enable ? "文件将移回原 MOD 目录。" : "文件将移入停用区，之后可恢复启用。") +
+            (actionableCount > 1 ? "若中途失败，已成功的操作不会自动撤销。" : "");
 
         var batchPreview = preview;
         neonWorkbenchView.OpenGameWriteModal(new NeonTransactionConfig(
             Title: $"批量{verb} · 共选 {selected.Length} 项",
             Subtitle: $"可处理 {readyCount} · 依赖顺序复核 {deferredCount} · 跳过 {skippedCount}",
             GameRunning: false,
-            BlockedReason: actionableCount == 0 ? $"没有可安全执行批量{verb}的 MOD，请展开下方明细查看跳过原因。" : null,
-            AutoSnapshotNote: actionableCount > 0 ? "每一项在真正移动前仍会独立核验文件指纹与依赖状态；停用项完整保留在停用区，随时可恢复。" : null,
-            BoundaryNote: "预览未移动任何文件；批量执行中某一项失败不会回滚前面已成功移动的项，执行结束后会给出完整结果。",
-            Token: $"BATCH-{(enable ? "ON" : "OFF")}-{actionableCount}",
+            BlockedReason: actionableCount == 0 ? $"没有可{verb}的 MOD，请查看下方跳过原因。" : null,
+            AutoSnapshotNote: null,
+            BoundaryNote: actionableCount > 0 ? "移动前逐项复核文件指纹和依赖，执行结束后列出结果。不改动游戏本体和存档。" : null,
+            Token: actionableCount > 0 ? $"BATCH-{(enable ? "ON" : "OFF")}-{actionableCount}" : "",
             Groups: groups,
             ConfirmLabel: actionableCount > 0 ? $"确认批量{verb}（{actionableCount} 项）" : "",
             CancelLabel: actionableCount > 0 ? "取消" : "关闭",
             OnConfirmAsync: actionableCount > 0 ? () => NeonConfirmBatchToggleAsync(batchPreview) : null,
             PlainSummary: plainSummary,
-            ExpandTechnicalDetailsByDefault: actionableCount == 0));
+            ImpactGroups: impact,
+            DetailHint: $"逐项检查 · {readyCount} 项可处理，{deferredCount} 项需复核"));
     }
 
     bool NeonRejectBusyToggle(string retry)
@@ -655,6 +669,8 @@ public partial class MainWindow
         }
     }
 
+    internal Func<System.Net.Http.HttpMessageHandler>? neonFixturePackageHandler;
+
     async Task NeonPreviewUpdateModAsync(ManagedMod mod)
     {
         if (selectedInstallRoot == null || neonWorkbenchView == null) return;
@@ -677,28 +693,42 @@ public partial class MainWindow
 
         if (repo != null && GitHubUpdates().Cached(mod.Id)?.Status == "有更新")
         {
+            long epoch = Volatile.Read(ref neonRootEpoch);
+            var target = neonWorkbenchView.UpdateTargetFor(mod);
+            if (target == null || !string.Equals(target.Repo, repo, StringComparison.OrdinalIgnoreCase))
+            {
+                neonWorkbenchView.ShowToast("更新来源已变化，请重新检查。", NeonTone.Amber);
+                return;
+            }
+            GitHubModPackage[] packages;
             busy = true;
-            GitHubModPackage[] packages = [];
-            string? pkgErr = null;
-            neonWorkbenchView.ShowToast($"正在读取 {mod.Name} 的 GitHub Release 安装包列表…");
             try
             {
-                using var installerSource = new GitHubModInstaller();
+                neonWorkbenchView.SetUpdateFeedback(target, "正在读取 GitHub 安装包…", pending: true);
+                if (neonFixtureDataRoot != null && neonFixturePackageHandler == null)
+                {
+                    neonWorkbenchView.SetUpdateFeedback(target, "隔离体验未连接 GitHub，不会下载或改动 MOD。");
+                    return;
+                }
+                using var installerSource = new GitHubModInstaller(neonFixtureDataRoot == null ? null : neonFixturePackageHandler!());
                 packages = await installerSource.PackagesAsync(mod, repo);
             }
-            catch (Exception ex) { pkgErr = ex.Message; }
+            catch (Exception ex)
+            {
+                if (NeonPreviewRootCurrent(root, epoch))
+                    neonWorkbenchView.SetUpdateFeedback(target, ex is OperationCanceledException
+                        ? "读取 GitHub 安装包超时，请检查网络后重试。" : "无法读取安装包。" + ex.Message);
+                return;
+            }
             finally { busy = false; }
 
-            if (pkgErr != null)
-            {
-                neonWorkbenchView.ShowToast("读取 GitHub 更新包失败：" + pkgErr, NeonTone.Cinnabar);
-                return;
-            }
+            if (!NeonPreviewRootCurrent(root, epoch) || target != neonWorkbenchView.UpdateTargetFor(mod)) return;
             if (packages.Length == 0)
             {
-                neonWorkbenchView.ShowToast("该 Release 未提供可校验的单 MOD ZIP 安装包，请从作者发布页手动更新。", NeonTone.Amber);
+                neonWorkbenchView.SetUpdateFeedback(target, "作者未提供可校验的单 MOD ZIP，请到发布页核对。");
                 return;
             }
+            neonWorkbenchView.SetUpdateFeedback(target, null);
             if (packages.Length == 1)
             {
                 var p = packages[0];
@@ -818,13 +848,34 @@ public partial class MainWindow
         preparationCancellation = cts;
         neonPreviewPreparationCancellation = cts;
 
+        var feedbackTarget = neonWorkbenchView.UpdateTargetFor(mod);
+        neonWorkbenchView.SetUpdateFeedback(feedbackTarget, "正在下载并校验文件…", pending: true);
+        string? feedbackError = null;
+        string? lastStage = null;
         ModUpdateStagingResult? staged = null;
         string? stageError = null;
         try
         {
             staged = await stagingSvc.StageAndPreviewAsync(
                 root, mod, request, cts.Token,
-                p => Dispatcher.BeginInvoke(() => neonWorkbenchView?.ShowToast(p.Message)));
+                p =>
+                {
+                    // Extract reports once per file. Publish only phase changes to the UI.
+                    if (Interlocked.Exchange(ref lastStage, p.Stage) == p.Stage) return;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (!NeonPreviewRootCurrent(root, epoch) || !ReferenceEquals(preparationCancellation, cts)) return;
+                        string text = p.Stage switch
+                        {
+                            "Download" => "正在下载安装包…",
+                            "Extract" => "正在解压并检查文件…",
+                            "Preview" => "正在准备变更预览…",
+                            _ => p.Message
+                        };
+                        if (feedbackTarget == null) neonWorkbenchView?.SetWorkshopFeedback(text);
+                        else neonWorkbenchView?.SetUpdateFeedback(feedbackTarget, text, pending: true);
+                    });
+                });
         }
         catch (Exception ex) { stageError = ex.Message; }
         finally
@@ -845,11 +896,12 @@ public partial class MainWindow
             {
                 bool stageFailedRunning = await CheckGameRunningOffUiAsync(root);
                 if (cts.IsCancellationRequested || !NeonPreviewRootCurrent(root, epoch)) return;
+                feedbackError = stageError ?? staged?.FailureReason ?? "暂存下载或完整性校验未通过。";
                 neonWorkbenchView.OpenTransactionModal(new NeonTransactionConfig(
                     Title: $"无法预览 MOD 更新 · {mod.Name}",
                     Subtitle: request.Source == ModUpdateStagingSource.GitHub ? $"GitHub {request.SourceIdentifier}" : $"Workshop #{request.SourceIdentifier}",
                     GameRunning: stageFailedRunning,
-                    BlockedReason: stageError ?? staged?.FailureReason ?? "暂存下载或完整性校验未通过。",
+                    BlockedReason: feedbackError,
                     AutoSnapshotNote: null,
                     BoundaryNote: "未对当前 mods 目录做任何修改。",
                     Token: "UPD-STAGE-FAIL",
@@ -876,7 +928,8 @@ public partial class MainWindow
             }
             catch (Exception ex)
             {
-                neonWorkbenchView.ShowToast("更新预览未完成：" + ex.Message, NeonTone.Amber);
+                feedbackError = "更新预览未完成。" + ex.Message;
+                if (feedbackTarget == null) neonWorkbenchView.ShowToast(feedbackError, NeonTone.Amber);
                 return;
             }
             var changeLines = staged.FileChanges.Take(25).Select(fc =>
@@ -914,6 +967,8 @@ public partial class MainWindow
             if (ReferenceEquals(neonPreviewPreparationCancellation, cts)) neonPreviewPreparationCancellation = null;
             if (!presented) session.Dispose();
             busy = false;
+            if (NeonPreviewRootCurrent(root, epoch))
+                neonWorkbenchView.SetUpdateFeedback(feedbackTarget, feedbackError);
         }
     }
 
@@ -1759,6 +1814,8 @@ public partial class MainWindow
             return;
         }
 
+        // Invalidate the old receipt only after the new file move actually succeeded.
+        neonWorkbenchView.DismissToastsByTag("toggle:" + current.Id);
         // Apply genuinely succeeded — files are now atomically moved! Coalesce health invalidation with the upcoming single refresh.
         installPreview = null;
         lastInstallResult = null;
@@ -1906,7 +1963,7 @@ public partial class MainWindow
                 ? (clearedShortNames.Count > 0
                     ? $"{current.Id} 已启用，{string.Join("、", clearedShortNames)}的前置阻断已解除"
                     : $"已恢复启用 {shortSelf}")
-                : $"已停用 {shortSelf}，文件已完整保留在停用区");
+                : $"已停用 {shortSelf}，文件已完整保留在停用区", tag: "toggle:" + current.Id);
     }
 
     async Task NeonPreviewRetirePatchAsync(NeonRelatedPatch patch)

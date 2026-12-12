@@ -65,7 +65,7 @@ public static class NeonVersionDiff
     }
 }
 
-public sealed record NeonDiffLine(string Tag, string TagLabel, string PathText, string Note = "");
+public sealed record NeonDiffLine(string Tag, string TagLabel, string PathText, string Note = "", string? ModId = null);
 
 public sealed record NeonDiffGroup(string Heading, IReadOnlyList<NeonDiffLine> Lines);
 
@@ -967,7 +967,7 @@ public static class NeonWidgets
         canvas.Children.Add(new System.Windows.Shapes.Path
         {
             Data = Geometry.Parse("M5,7 V5.2 A3,3 0 0 1 11,5.2 V7"),
-            Stroke = NeonPalette.Amber,
+            Stroke = NeonPalette.InkMuted,
             StrokeThickness = 1.5,
             StrokeStartLineCap = PenLineCap.Round,
             StrokeEndLineCap = PenLineCap.Round
@@ -978,8 +978,8 @@ public static class NeonWidgets
             Height = 7,
             RadiusX = 1.8,
             RadiusY = 1.8,
-            Fill = NeonPalette.AmberBg,
-            Stroke = NeonPalette.Amber,
+            Fill = Brushes.Transparent,
+            Stroke = NeonPalette.InkMuted,
             StrokeThickness = 1.35
         }, 3.5, 7.0));
         return new Border
@@ -1076,68 +1076,60 @@ public static class NeonWidgets
         return box;
     }
 
-    public static Border CreateDiffBox(NeonDiffGroup group)
+    // Keep the number of live controls bounded even when two snapshot trees differ completely.
+    internal static Border CreateDiffBox(FrameworkElement scope, NeonDiffGroup group)
     {
+        const int pageSize = 16;
         var stack = new StackPanel();
+        var header = new DockPanel();
+        var rows = new StackPanel();
+        int page = 0;
+        int pageCount = (group.Lines.Count + pageSize - 1) / pageSize;
+        void RenderPage()
+        {
+            rows.Children.Clear();
+            int end = Math.Min(group.Lines.Count, (page + 1) * pageSize);
+            for (int i = page * pageSize; i < end; i++)
+                rows.Children.Add(CreateDiffRow(scope, group.Lines[i], i == end - 1));
+        }
+        if (pageCount > 1)
+        {
+            var pager = new StackPanel { Orientation = Orientation.Horizontal };
+            var label = Text("", 11.5, NeonPalette.InkSecondary);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            label.Margin = new Thickness(8, 0, 8, 0);
+            Button previous = null!, next = null!;
+            previous = CreateStyledButton(scope, "上一页", "NeonSecondaryButton", () => GoTo(page - 1), "xs");
+            next = CreateStyledButton(scope, "下一页", "NeonSecondaryButton", () => GoTo(page + 1), "xs");
+            void GoTo(int index)
+            {
+                page = Math.Clamp(index, 0, pageCount - 1);
+                previous.IsEnabled = page > 0;
+                next.IsEnabled = page < pageCount - 1;
+                label.Text = $"{page + 1} / {pageCount}";
+                RenderPage();
+            }
+            pager.Children.Add(previous);
+            pager.Children.Add(label);
+            pager.Children.Add(next);
+            DockPanel.SetDock(pager, Dock.Right);
+            header.Children.Add(pager);
+            GoTo(0);
+        }
+        else RenderPage();
+
+        var title = Text(group.Heading, 12, NeonPalette.InkSecondary, FontWeights.SemiBold, wrap: true);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(title);
         stack.Children.Add(new Border
         {
             Background = NeonPalette.BgGround,
             BorderBrush = NeonPalette.BorderSubtle,
             BorderThickness = new Thickness(0, 0, 0, 1),
             Padding = new Thickness(11, 7, 11, 7),
-            Child = Text(group.Heading, 11.5, NeonPalette.InkSecondary, FontWeights.SemiBold)
+            Child = header
         });
-
-        for (int i = 0; i < group.Lines.Count; i++)
-        {
-            var line = group.Lines[i];
-            var (tagBg, tagFg) = line.Tag switch
-            {
-                "add" => (NeonPalette.SageBg, NeonPalette.Sage),
-                "del" => (NeonPalette.CinnabarBg, NeonPalette.Cinnabar),
-                "skip" => (NeonPalette.BgWell, NeonPalette.InkMuted),
-                _ => (NeonPalette.AmberBg, NeonPalette.Amber)
-            };
-
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var tag = new Border
-            {
-                Background = tagBg,
-                CornerRadius = new CornerRadius(3),
-                Padding = new Thickness(5, 1.5, 5, 1.5),
-                Margin = new Thickness(0, 0, 8, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = Text(line.TagLabel, 10.5, tagFg, FontWeights.SemiBold, mono: true)
-            };
-            row.Children.Add(tag);
-
-            var path = Text(line.PathText, 11.5, NeonPalette.InkPrimary, mono: true, wrap: true);
-            path.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(path, 1);
-            row.Children.Add(path);
-
-            if (!string.IsNullOrWhiteSpace(line.Note))
-            {
-                var note = Text(line.Note, 11.5, NeonPalette.InkMuted);
-                note.Margin = new Thickness(10, 0, 0, 0);
-                note.VerticalAlignment = VerticalAlignment.Center;
-                note.HorizontalAlignment = HorizontalAlignment.Right;
-                Grid.SetColumn(note, 2);
-                row.Children.Add(note);
-            }
-
-            stack.Children.Add(new Border
-            {
-                BorderBrush = NeonPalette.BorderSubtle,
-                BorderThickness = i < group.Lines.Count - 1 ? new Thickness(0, 0, 0, 1) : new Thickness(0),
-                Padding = new Thickness(11, 7, 11, 7),
-                Child = row
-            });
-        }
+        stack.Children.Add(rows);
 
         return new Border
         {
@@ -1147,6 +1139,63 @@ public static class NeonWidgets
             CornerRadius = new CornerRadius(6),
             ClipToBounds = true,
             Child = stack
+        };
+    }
+
+    static Border CreateDiffRow(FrameworkElement scope, NeonDiffLine line, bool last)
+    {
+        var (tagBg, tagFg) = line.Tag switch
+        {
+            "add" => (NeonPalette.SageBg, NeonPalette.Sage),
+            "del" => (NeonPalette.CinnabarBg, NeonPalette.Cinnabar),
+            "skip" => (NeonPalette.BgWell, NeonPalette.InkMuted),
+            _ => (NeonPalette.AmberBg, NeonPalette.Amber)
+        };
+
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var tag = new Border
+        {
+            Background = tagBg,
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(5, 1.5, 5, 1.5),
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = Text(line.TagLabel, 10.5, tagFg, FontWeights.SemiBold, mono: true)
+        };
+        row.Children.Add(tag);
+
+        // A long explanation must never take width away from the MOD name or file path.
+        var details = new StackPanel();
+        details.Children.Add(Text(line.PathText, 12.5, NeonPalette.InkPrimary, FontWeights.Medium, wrap: true));
+        if (!string.IsNullOrWhiteSpace(line.ModId))
+        {
+            var id = new TextBox
+            {
+                Style = (Style)scope.FindResource("NeonSelectableModName"),
+                Text = line.ModId, ToolTip = "可选中并复制 MOD ID",
+                FontFamily = NeonPalette.MonoFont, FontSize = 11.5, FontWeight = FontWeights.Normal,
+                TextWrapping = TextWrapping.Wrap, Foreground = NeonPalette.InkSecondary
+            };
+            AutomationProperties.SetName(id, "MOD ID " + line.ModId);
+            details.Children.Add(id);
+        }
+        if (!string.IsNullOrWhiteSpace(line.Note))
+        {
+            var note = Text(line.Note, 11.5, NeonPalette.InkSecondary, wrap: true);
+            note.Margin = new Thickness(0, 2, 0, 0);
+            details.Children.Add(note);
+        }
+        Grid.SetColumn(details, 1);
+        row.Children.Add(details);
+        return new Border
+        {
+            BorderBrush = NeonPalette.BorderSubtle,
+            BorderThickness = new Thickness(0, 0, 0, last ? 0 : 1),
+            Padding = new Thickness(11, 7, 11, 7),
+            Child = row
         };
     }
 
@@ -1387,6 +1436,24 @@ public static class NeonWidgets
         };
     }
 
+    internal static void AttachRoundedCornerClip(Border target, double radius)
+    {
+        void UpdateClip()
+        {
+            double w = target.ActualWidth;
+            double h = target.ActualHeight;
+            if (w <= 0 || h <= 0)
+            {
+                target.Clip = null;
+                return;
+            }
+            var geo = new RectangleGeometry(new Rect(0, 0, w, h), radius, radius);
+            geo.Freeze();
+            target.Clip = geo;
+        }
+        target.SizeChanged += (_, _) => UpdateClip();
+    }
+
     /// <summary>
     /// Shared surface card with elevated header strip (.surface-card + .surface-head).
     /// </summary>
@@ -1424,7 +1491,7 @@ public static class NeonWidgets
         stack.Children.Add(headBorder);
         stack.Children.Add(body);
 
-        return new Border
+        var card = new Border
         {
             Background = NeonPalette.BgSurface,
             BorderBrush = NeonPalette.BorderSubtle,
@@ -1434,6 +1501,8 @@ public static class NeonWidgets
             Margin = margin ?? new Thickness(0, 0, 0, 14),
             Child = stack
         };
+        AttachRoundedCornerClip(card, 10);
+        return card;
     }
 
     /// <summary>

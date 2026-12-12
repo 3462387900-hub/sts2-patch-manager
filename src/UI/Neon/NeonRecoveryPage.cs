@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Media;
 
 namespace SpirePatch;
@@ -21,26 +20,13 @@ internal sealed partial class NeonWorkbenchView
 
         container.Children.Add(NeonWidgets.CreatePageHead(
             "快照与恢复",
-            "弄清“刚才动了什么”并安全回到之前的完整 MOD 状态；任何环境恢复前都会先自动保护当前现场。",
+            "选择快照预览差异。恢复前会自动备份当前 MOD 环境。",
             createBtn));
 
         // ---- Scope Note ----
-        var scopeTb = new TextBlock
-        {
-            FontFamily = NeonPalette.SansFont,
-            FontSize = 12,
-            Foreground = NeonPalette.InkSecondary,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 18
-        };
-        scopeTb.Inlines.Add(new Run("快照包含范围") { FontWeight = FontWeights.SemiBold, Foreground = NeonPalette.InkPrimary });
-        scopeTb.Inlines.Add(new Run("：完整备份当前游戏目录的 "));
-        scopeTb.Inlines.Add(new Run("mods/") { FontFamily = NeonPalette.MonoFont });
-        scopeTb.Inlines.Add(new Run(" 与 "));
-        scopeTb.Inlines.Add(new Run(ModManager.StorageName + "/") { FontFamily = NeonPalette.MonoFont });
-        scopeTb.Inlines.Add(new Run("（保留目录、时间戳与 SHA-256 校验，单份上限 50,000 文件 / 30 GB）。"));
-        scopeTb.Inlines.Add(new Run("不包含") { FontWeight = FontWeights.SemiBold, Foreground = NeonPalette.InkPrimary });
-        scopeTb.Inlines.Add(new Run("游戏本体、存档、个人配置、来源绑定及单 MOD 独立历史备份。"));
+        var scopeTb = NeonWidgets.Text("快照包含启用和停用的 MOD，不含游戏本体、存档、个人配置、来源绑定及单个 MOD 的历史备份。",
+            12, NeonPalette.InkSecondary, wrap: true);
+        scopeTb.ToolTip = $"备份 mods/ 与 {ModManager.StorageName}/，保留目录、时间戳和 SHA-256。单份上限 50,000 个文件或 30 GB。";
         container.Children.Add(NeonWidgets.CreateScopeNote("ℹ", scopeTb));
 
         // ---- 2-Column Recovery Grid (Left 1.35* : Right 1*) ----
@@ -128,7 +114,7 @@ internal sealed partial class NeonWorkbenchView
                 var purposeTb = NeonWidgets.Text(snap.Purpose, 13.5, NeonPalette.InkPrimary, FontWeights.SemiBold);
                 purposeTb.Margin = new Thickness(0, 0, 7, 2);
                 titleWrap.Children.Add(purposeTb);
-                titleWrap.Children.Add(NeonWidgets.CreateBadge(isAuto ? "自动保护" : "手动快照", isAuto ? NeonTone.Indigo : NeonTone.Sage));
+                if (!isAuto) titleWrap.Children.Add(NeonWidgets.CreateBadge("手动快照", NeonTone.Sage));
                 topLine.Children.Add(titleWrap);
 
                 var timeTb = NeonWidgets.Text(snap.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"), 11.5, NeonPalette.InkMuted, mono: true);

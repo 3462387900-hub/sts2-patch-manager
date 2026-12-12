@@ -88,8 +88,9 @@ internal sealed partial class NeonWorkbenchView
             AddSectionGap();
         }
 
-        // 1. 3-Tier Interactive Causal Chain
-        inspectorBodyStack.Children.Add(BuildCausalChainSection(row, s));
+        if (!preserveScroll)
+            showAllDependents = false;
+        inspectorBodyStack.Children.Add(BuildCausalChainSection(row));
         AddSectionGap();
 
         // 2. Associated Curated Patches (with Side-by-Side Status + Type Badges!)
@@ -123,17 +124,15 @@ internal sealed partial class NeonWorkbenchView
         }
         else if (row.IsLockedByDependents && row.ToggleBlockReason != null)
         {
-            var blockTb = new TextBlock
-            {
-                FontFamily = NeonPalette.SansFont,
-                FontSize = 12,
-                Foreground = NeonPalette.Amber,
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 17.5
-            };
-            blockTb.Inlines.Add(new Run(FormatDependentLockShortLabel(row) + "：") { FontWeight = FontWeights.SemiBold });
-            blockTb.Inlines.Add(new Run(row.ToggleBlockReason));
-            inspectorFootBorder.Child = blockTb;
+            var foot = new DockPanel();
+            var show = NeonWidgets.CreateStyledButton(this, "查看依赖", "NeonSecondaryButton", RevealDependents, "sm");
+            DockPanel.SetDock(show, Dock.Right);
+            foot.Children.Add(show);
+            var reason = NeonWidgets.Text(FormatDependentLockShortLabel(row) + "，暂不可停用", 12, NeonPalette.InkSecondary);
+            reason.VerticalAlignment = VerticalAlignment.Center;
+            reason.ToolTip = row.ToggleBlockReason;
+            foot.Children.Add(reason);
+            inspectorFootBorder.Child = foot;
         }
         else if (row.ToggleBlockReason != null)
         {
@@ -227,12 +226,10 @@ internal sealed partial class NeonWorkbenchView
             string shortSelf = NeonWidgets.ShortDisplayName(row.Mod.Name);
             var stack = new StackPanel();
             var tb = new TextBlock { FontFamily = NeonPalette.SansFont, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, LineHeight = 19 };
-            tb.Inlines.Add(new Run("依赖阻断：") { FontWeight = FontWeights.SemiBold });
-            tb.Inlines.Add(new Run("必需前置 "));
             tb.Inlines.Add(new Run(edge.DependencyId) { FontFamily = NeonPalette.MonoFont, FontWeight = FontWeights.SemiBold });
-            tb.Inlines.Add(new Run(" 当前处于停用保留区。恢复 "));
-            tb.Inlines.Add(new Run(edge.DependencyId) { FontFamily = NeonPalette.MonoFont, FontWeight = FontWeights.SemiBold });
-            tb.Inlines.Add(new Run($" 后，预计解除{shortSelf}的前置阻断。"));
+            tb.Inlines.Add(new Run(edge.DisabledVersionFits
+                ? $" 已停用，恢复后预计解除{shortSelf}的前置阻断。"
+                : " 已停用，且当前版本不符合要求。"));
             stack.Children.Add(tb);
 
             if (preRow != null)
@@ -250,7 +247,7 @@ internal sealed partial class NeonWorkbenchView
                     var cta = NeonWidgets.CreateStyledButton(
                         this,
                         ctaText,
-                        "NeonDangerButton",
+                        "NeonPrimaryButton",
                         () =>
                         {
                             if (!IsModToggleInFlight(preRow.Mod.Id))
@@ -292,16 +289,10 @@ internal sealed partial class NeonWorkbenchView
             var mm = row.OwnVersionMismatch;
             var preRow = s.AllRows.FirstOrDefault(r => r.Mod.Id.Equals(mm.PrereqId, StringComparison.OrdinalIgnoreCase));
             var stack = new StackPanel();
-            var tb = new TextBlock { FontFamily = NeonPalette.SansFont, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, LineHeight = 19 };
-            tb.Inlines.Add(new Run("版本差阻断：") { FontWeight = FontWeights.SemiBold });
-            tb.Inlines.Add(new Run($"依据{mm.SourceNote}，要求 "));
-            tb.Inlines.Add(new Run($"{mm.PrereqId} {mm.Operator} v{NeonVersionDiff.StripPrefix(mm.RequiredVersion)}") { FontFamily = NeonPalette.MonoFont, FontWeight = FontWeights.SemiBold });
-            tb.Inlines.Add(new Run("，当前本地为 "));
-            tb.Inlines.Add(new Run("v" + NeonVersionDiff.StripPrefix(mm.ActualVersion)) { FontFamily = NeonPalette.MonoFont, FontWeight = FontWeights.SemiBold });
-            tb.Inlines.Add(new Run("。"));
-            stack.Children.Add(tb);
-
+            stack.Children.Add(NeonWidgets.Text($"前置 {mm.PrereqId} 版本不符", 13, NeonPalette.AlertDangerInk,
+                FontWeights.SemiBold, wrap: true));
             var diffPill = NeonWidgets.CreateVersionDiffPill(mm.ActualVersion, mm.RequiredVersion, mm.Operator);
+            diffPill.ToolTip = mm.SourceNote;
             diffPill.HorizontalAlignment = HorizontalAlignment.Left;
             diffPill.Margin = new Thickness(0, 7, 0, 0);
             stack.Children.Add(diffPill);
@@ -311,12 +302,8 @@ internal sealed partial class NeonWorkbenchView
                 string ver = preRow.GitHubResult?.LatestVersion is { Length: > 0 } lv
                     ? " 至 v" + NeonVersionDiff.StripPrefix(lv)
                     : "";
-                var cta = NeonWidgets.CreateStyledButton(
-                    this,
-                    $"预览更新 {preRow.Mod.Id}{ver}",
-                    "NeonDangerButton",
-                    () => RequestPreviewUpdateMod?.Invoke(preRow.Mod),
-                    "sm");
+                var cta = UpdateButton(preRow, $"预览更新 {preRow.Mod.Id}{ver}");
+                AddUpdateFeedback(stack, preRow);
                 cta.Margin = new Thickness(0, 8, 0, 0);
                 cta.HorizontalAlignment = HorizontalAlignment.Left;
                 stack.Children.Add(cta);
@@ -385,16 +372,9 @@ internal sealed partial class NeonWorkbenchView
         {
             var mm = row.CausingVersionMismatch;
             var stack = new StackPanel();
-            var tb = new TextBlock { FontFamily = NeonPalette.SansFont, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, LineHeight = 19 };
-            tb.Inlines.Add(new Run("细微版本差正在影响下游：") { FontWeight = FontWeights.SemiBold });
-            tb.Inlines.Add(new Run($"当前 "));
-            tb.Inlines.Add(new Run("v" + NeonVersionDiff.StripPrefix(mm.ActualVersion)) { FontFamily = NeonPalette.MonoFont, FontWeight = FontWeights.SemiBold });
-            tb.Inlines.Add(new Run($"，{mm.SourceNote}要求 "));
-            tb.Inlines.Add(new Run($"{mm.Operator} v{NeonVersionDiff.StripPrefix(mm.RequiredVersion)}") { FontFamily = NeonPalette.MonoFont, FontWeight = FontWeights.SemiBold });
-            tb.Inlines.Add(new Run("。"));
-            stack.Children.Add(tb);
-
+            stack.Children.Add(NeonWidgets.Text("当前版本不符合依赖要求", 13, NeonPalette.AlertWarnInk, FontWeights.SemiBold));
             var diffPill = NeonWidgets.CreateVersionDiffPill(mm.ActualVersion, mm.RequiredVersion, mm.Operator);
+            diffPill.ToolTip = mm.SourceNote;
             diffPill.HorizontalAlignment = HorizontalAlignment.Left;
             diffPill.Margin = new Thickness(0, 7, 0, 0);
             stack.Children.Add(diffPill);
@@ -404,12 +384,8 @@ internal sealed partial class NeonWorkbenchView
                 string ver = row.GitHubResult?.LatestVersion is { Length: > 0 } lv
                     ? $"至 v{NeonVersionDiff.StripPrefix(lv)}（自动快照）"
                     : "（自动快照）";
-                var cta = NeonWidgets.CreateStyledButton(
-                    this,
-                    $"预览更新{ver}",
-                    "NeonPrimaryButton",
-                    () => RequestPreviewUpdateMod?.Invoke(row.Mod),
-                    "sm");
+                var cta = UpdateButton(row, $"预览更新{ver}");
+                AddUpdateFeedback(stack, row);
                 cta.Margin = new Thickness(0, 8, 0, 0);
                 cta.HorizontalAlignment = HorizontalAlignment.Left;
                 stack.Children.Add(cta);
@@ -508,33 +484,41 @@ internal sealed partial class NeonWorkbenchView
         return card;
     }
 
-    UIElement BuildCausalChainSection(NeonWorkbenchRow row, NeonWorkbenchSnapshot s)
+    bool showAllDependents;
+    FrameworkElement? dependentsHeading;
+    Action<bool>? setDependentsExpanded;
+
+    void RevealDependents()
+    {
+        setDependentsExpanded?.Invoke(true);
+        var heading = dependentsHeading;
+        if (heading == null) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (ReferenceEquals(heading, dependentsHeading) && heading.IsVisible)
+                inspectorScroll.ScrollToVerticalOffset(heading.TranslatePoint(new Point(), inspectorBodyStack).Y);
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    UIElement BuildCausalChainSection(NeonWorkbenchRow row)
     {
         var section = new StackPanel();
-        section.Children.Add(InspectorSectionTitle("因果依赖链（点击节点跳转）", "前置 ──▶ 当前 ──▶ 影响"));
-
-        var chainBox = new Border
+        dependentsHeading = null;
+        setDependentsExpanded = null;
+        const string scope = "仅依据 MOD 清单与收录的补丁规则，无法推断未声明的运行时依赖。";
+        if (row.OwnEdges.Length == 0 && row.InboundEdges.Length == 0)
         {
-            Background = NeonPalette.BgGround,
-            BorderBrush = NeonPalette.BorderSubtle,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(10),
-            Margin = new Thickness(0, 8, 0, 6)
-        };
-        var chainStack = new StackPanel();
-
-        // Tier 1: Upstream prerequisites
-        chainStack.Children.Add(NeonWidgets.Text($"↑ 它依赖的前置（{row.OwnEdges.Length}）", 11, NeonPalette.InkMuted));
-        if (row.OwnEdges.Length == 0)
-        {
-            var none = NeonWidgets.Text("未声明必需前置（基础独立项）", 12, NeonPalette.InkMuted);
-            none.Margin = new Thickness(4, 5, 0, 2);
-            chainStack.Children.Add(none);
+            section.Children.Add(NeonWidgets.Text("没有声明的依赖关系", 12, NeonPalette.InkMuted));
+            section.ToolTip = scope;
+            return section;
         }
-        else
+
+        if (row.OwnEdges.Length > 0)
         {
-            foreach (var edge in row.OwnEdges)
+            var heading = InspectorSectionTitle($"需要的前置（{row.OwnEdges.Length}）", "按声明检查");
+            heading.ToolTip = scope;
+            section.Children.Add(heading);
+            foreach (var edge in row.OwnEdges.OrderByDescending(e => e.IsIssue))
             {
                 FrameworkElement badge;
                 if (edge.Status == ModDependencyStatus.VersionMismatch && edge.Prerequisite != null)
@@ -562,71 +546,65 @@ internal sealed partial class NeonWorkbenchView
                     badge = NeonWidgets.CreateBadge("v" + NeonVersionDiff.StripPrefix(edge.Prerequisite?.Version ?? "?") + " ✓", NeonTone.Sage);
                 }
 
-                string sub = edge.DependencyId + (edge.MinimumVersion.Length > 0 ? $" · 要求 ≥ {edge.MinimumVersion}" : "");
+                string sub = edge.DependencyId
+                    + (edge.MinimumVersion.Length > 0 ? $" · ≥ {edge.MinimumVersion}" : "")
+                    + (edge.MaximumVersion.Length > 0 ? $" · ≤ {edge.MaximumVersion}" : "");
                 var node = BuildChainNode(
                     title: edge.DependencyName,
                     sub: sub,
                     badge: badge,
                     broken: edge.IsIssue,
-                    current: false,
                     onClick: edge.Prerequisite != null ? () => SelectMod(edge.Prerequisite.Id) : null);
                 node.Margin = new Thickness(0, 5, 0, 0);
-                chainStack.Children.Add(node);
+                section.Children.Add(node);
             }
         }
 
-        // Connector
-        chainStack.Children.Add(ChainConnector());
-
-        // Tier 2: Current MOD
-        var currNode = BuildChainNode(
-            title: row.Mod.Name,
-            sub: $"当前检视 · v{NeonVersionDiff.StripPrefix(row.Mod.Version)}",
-            badge: NeonWidgets.CreateBadge(row.Mod.Enabled ? "启用" : "停用", row.Mod.Enabled ? NeonTone.Sage : NeonTone.Neutral),
-            broken: false,
-            current: true,
-            onClick: null);
-        chainStack.Children.Add(currNode);
-
-        // Connector
-        chainStack.Children.Add(ChainConnector());
-
-        // Tier 3: Downstream dependents
-        chainStack.Children.Add(NeonWidgets.Text($"↓ 依赖它的模组与补丁（{row.InboundEdges.Length}）", 11, NeonPalette.InkMuted));
-        if (row.InboundEdges.Length == 0)
+        if (row.InboundEdges.Length > 0)
         {
-            var none = NeonWidgets.Text("暂无其他启用 MOD 或补丁声明依赖本项", 12, NeonPalette.InkMuted);
-            none.Margin = new Thickness(4, 5, 0, 0);
-            chainStack.Children.Add(none);
-        }
-        else
-        {
-            foreach (var edge in row.InboundEdges)
+            const int preview = 3;
+            var ordered = row.InboundEdges.OrderByDescending(e => e.IsActiveIssue)
+                .ThenByDescending(e => e.Dependent.Enabled).ToArray();
+            var heading = InspectorSectionTitle($"依赖它的模组与补丁（{ordered.Length}）",
+                row.InboundActiveBroken.Length > 0 ? $"{row.InboundActiveBroken.Length} 项受阻" : "按声明检查");
+            heading.ToolTip = scope;
+            if (row.OwnEdges.Length > 0) heading.Margin = new Thickness(0, 14, 0, 0);
+            dependentsHeading = heading;
+            section.Children.Add(heading);
+
+            Button DependentNode(ModDependencyEdge edge)
             {
-                bool isPatch = ModPresentation.IsIndependentPatch(edge.Dependent);
-                string title = isPatch ? "[补丁] " + edge.Dependent.Name : edge.Dependent.Name;
-                string sub = edge.IsActiveIssue
-                    ? edge.Message
-                    : isPatch ? "已收录兼容补丁" : edge.Dependent.Enabled ? "启用中 · 依赖满足" : "已停用";
-                FrameworkElement badge = NeonWidgets.CreateBadge(
-                    edge.IsActiveIssue ? "受阻" : isPatch ? "补丁" : "依赖",
-                    edge.IsActiveIssue ? NeonTone.Cinnabar : isPatch ? NeonTone.Indigo : NeonTone.Neutral);
-
-                var node = BuildChainNode(
-                    title: title,
-                    sub: sub,
-                    badge: badge,
-                    broken: edge.IsActiveIssue,
-                    current: false,
-                    onClick: isPatch ? () => SwitchTab("patches") : () => SelectMod(edge.Dependent.Id));
+                bool patch = ModPresentation.IsIndependentPatch(edge.Dependent);
+                var node = BuildChainNode(edge.Dependent.Name,
+                    edge.IsActiveIssue ? edge.Message : !edge.Dependent.Enabled ? "已停用" : "已启用",
+                    NeonWidgets.CreateBadge(edge.IsActiveIssue ? "受阻" : patch ? "补丁" : "MOD",
+                        edge.IsActiveIssue ? NeonTone.Cinnabar : patch ? NeonTone.Indigo : NeonTone.Neutral),
+                    edge.IsActiveIssue, patch ? () => SwitchTab("patches") : () => SelectMod(edge.Dependent.Id));
                 node.Margin = new Thickness(0, 5, 0, 0);
-                chainStack.Children.Add(node);
+                return node;
+            }
+
+            foreach (var edge in ordered.Take(preview))
+                section.Children.Add(DependentNode(edge));
+            if (ordered.Length > preview)
+            {
+                var more = new StackPanel();
+                var toggle = NeonWidgets.CreateStyledButton(this, "", "NeonGhostButton",
+                    () => setDependentsExpanded?.Invoke(!showAllDependents), "sm");
+                toggle.Margin = new Thickness(0, 4, 0, 0);
+                section.Children.Add(more);
+                section.Children.Add(toggle);
+                setDependentsExpanded = expanded =>
+                {
+                    showAllDependents = expanded;
+                    if (expanded && more.Children.Count == 0)
+                        foreach (var edge in ordered.Skip(preview)) more.Children.Add(DependentNode(edge));
+                    more.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+                    toggle.Content = expanded ? "收起依赖列表 ▴" : $"展开其余 {ordered.Length - preview} 项 ▾";
+                };
+                setDependentsExpanded(showAllDependents);
             }
         }
-
-        chainBox.Child = chainStack;
-        section.Children.Add(chainBox);
-        section.Children.Add(NeonWidgets.Text("只读分析范围：MOD 清单声明及已收录补丁规则；未声明的运行时依赖无法自动推断。", 11, NeonPalette.InkMuted, wrap: true));
         return section;
     }
 
@@ -769,8 +747,8 @@ internal sealed partial class NeonWorkbenchView
             if (row.GitHubResult?.Status == "有更新")
             {
                 string ver = row.GitHubResult.LatestVersion.Length > 0 ? $" (v{NeonVersionDiff.StripPrefix(row.GitHubResult.LatestVersion)})" : "";
-                var upd = NeonWidgets.CreateStyledButton(this, "预览下载并更新" + ver, "NeonPrimaryButton",
-                    () => RequestPreviewUpdateMod?.Invoke(row.Mod), "sm");
+                if (row.CausingVersionMismatch == null) AddUpdateFeedback(stack, row);
+                var upd = UpdateButton(row, "预览下载并更新" + ver);
                 upd.Margin = new Thickness(0, 0, 7, 4);
                 btns.Children.Add(upd);
             }
@@ -814,8 +792,8 @@ internal sealed partial class NeonWorkbenchView
             var btns = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
             if (row.WorkshopResult?.Status == "有更新")
             {
-                var upd = NeonWidgets.CreateStyledButton(this, "下载并预览更新", "NeonPrimaryButton",
-                    () => RequestPreviewUpdateMod?.Invoke(row.Mod), "sm");
+                if (row.CausingVersionMismatch == null) AddUpdateFeedback(stack, row);
+                var upd = UpdateButton(row, "下载并预览更新");
                 upd.Margin = new Thickness(0, 0, 7, 4);
                 btns.Children.Add(upd);
             }
@@ -1052,7 +1030,7 @@ internal sealed partial class NeonWorkbenchView
         var g = new Grid();
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        g.Children.Add(NeonWidgets.Text(left, 11.5, NeonPalette.InkMuted, FontWeights.Bold));
+        g.Children.Add(NeonWidgets.Text(left, 12.5, NeonPalette.InkSecondary, FontWeights.SemiBold));
         if (!string.IsNullOrEmpty(right))
         {
             var r = NeonWidgets.Text(right, 11, NeonPalette.InkMuted);
@@ -1069,15 +1047,7 @@ internal sealed partial class NeonWorkbenchView
         return tb;
     }
 
-    static TextBlock ChainConnector()
-    {
-        var tb = NeonWidgets.Text("▼", 10, NeonPalette.InkMuted);
-        tb.HorizontalAlignment = HorizontalAlignment.Center;
-        tb.Margin = new Thickness(0, 6, 0, 6);
-        return tb;
-    }
-
-    Button BuildChainNode(string title, string sub, FrameworkElement badge, bool broken, bool current, Action? onClick)
+    Button BuildChainNode(string title, string sub, FrameworkElement badge, bool broken, Action? onClick)
     {
         var g = new Grid();
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1085,15 +1055,15 @@ internal sealed partial class NeonWorkbenchView
 
         var left = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
         left.Children.Add(NeonWidgets.Text(title, 12.5, NeonPalette.InkPrimary, FontWeights.SemiBold, ellipsis: true));
-        left.Children.Add(NeonWidgets.Text(sub, 11, NeonPalette.InkSecondary, mono: current, ellipsis: true));
+        left.Children.Add(NeonWidgets.Text(sub, 11, NeonPalette.InkSecondary, ellipsis: true));
         g.Children.Add(left);
 
         badge.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(badge, 1);
         g.Children.Add(badge);
 
-        Brush borderBrush = current ? NeonPalette.Sage : broken ? NeonPalette.CinnabarBorder : NeonPalette.BorderSubtle;
-        Brush bgBrush = current ? NeonPalette.SageBg : broken ? NeonPalette.CinnabarBg : NeonPalette.BgElevated;
+        Brush borderBrush = broken ? NeonPalette.CinnabarBorder : NeonPalette.BorderSubtle;
+        Brush bgBrush = broken ? NeonPalette.CinnabarBg : NeonPalette.BgElevated;
 
         var box = new Border
         {
@@ -1113,6 +1083,7 @@ internal sealed partial class NeonWorkbenchView
             Padding = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Cursor = onClick != null ? Cursors.Hand : Cursors.Arrow,
+            ToolTip = title + "\n" + sub,
             Template = NeonWidgets.CreateBareButtonTemplate()
         };
         if (onClick != null)
@@ -1128,10 +1099,14 @@ internal sealed partial class NeonWorkbenchView
     {
         var lines = new List<NeonDiffLine>
         {
-            new("skip", "核验状态", s.IsLifecycleHealthValid ? "当前有效" : "已过期或未完成健康核验",
-                s.LastScanTime?.ToString("HH:mm:ss") ?? "尚未扫描"),
-            new("mod", "补丁类型", patch.IsStandalone ? "独立补丁（独立目录，可逆停用）" : "原 MOD 内置修复（修改原文件）", patch.StatusLabel)
+            new("skip", "扫描时间", s.LastScanTime?.ToString("yyyy-MM-dd HH:mm:ss") ?? "暂无",
+                s.IsLifecycleHealthValid ? "已完成扫描" : "健康核验未完成或已过期"),
+            new("skip", "补丁标识", patch.PatchId, "v" + NeonVersionDiff.StripPrefix(patch.Version))
         };
+        if (!string.IsNullOrWhiteSpace(patch.Summary))
+            lines.Add(new("skip", "修复内容", patch.Summary));
+        if (patch.RelatedModIds is { Length: > 0 } ids)
+            lines.Add(new("skip", "关联 MOD", string.Join("、", ids)));
         if (patch.LifecycleItem?.Evidence is { } ev)
         {
             lines.Add(new("add", "SHA-256", ev.Sha256, $"{ev.TargetModId}/{ev.RelativePath} ({ev.Version})"));
@@ -1143,20 +1118,29 @@ internal sealed partial class NeonWorkbenchView
                 lines.Add(new("skip", "扫描依据", line, ""));
         }
 
+        bool versionGap = patch.ReviewedRequiredModId != null && patch.ReviewedRequiredActualVersion != null &&
+            patch.ReviewedRequiredVersion != null;
+        string nextStep = patch.StatusLabel switch
+        {
+            "需重新检查" or "待扫描核验" => "请先刷新扫描，再核对本地文件。",
+            "已确认不兼容" => "当前组合不兼容，请先检查关联 MOD。",
+            "需核对" when versionGap => "先检查前置版本，更新后重新扫描。",
+            "需核对" => "尚不能确认适配，请先核对关联 MOD 和补丁来源。",
+            "待修复" or "需联动" => "可在补丁页勾选并预览安装方案。",
+            _ => ""
+        };
+        string reason = patch.VerdictText;
+        if (versionGap)
+            reason = $"{patch.ReviewedRequiredModId} 当前为 v{NeonVersionDiff.StripPrefix(patch.ReviewedRequiredActualVersion!)}，" +
+                $"补丁要求 ≥ v{NeonVersionDiff.StripPrefix(patch.ReviewedRequiredVersion!)}。\n" + reason;
         OpenTransactionModal(new NeonTransactionConfig(
-            Title: $"补丁健康与判断依据 · {patch.Name}",
-            Subtitle: $"{patch.PatchId} · v{NeonVersionDiff.StripPrefix(patch.Version)} · {(patch.IsStandalone ? "独立补丁" : "原 MOD 内置修复")}",
-            GameRunning: false,
-            BlockedReason: null,
-            AutoSnapshotNote: null,
-            BoundaryNote: patch.VerdictText,
-            Token: s.IsLifecycleHealthValid ? "VERIFIED" : "STALE",
-            Groups: [new NeonDiffGroup("最近一次扫描与证据记录", lines)],
-            ConfirmLabel: "",
-            CancelLabel: "关闭",
-            FootNote: "文件指纹扫描只核对已收录条件，不替代真实游戏运行验证。",
-            PlainSummary: patch.VerdictText,
-            ExpandTechnicalDetailsByDefault: true));
+            Title: $"{patch.StatusLabel} · {patch.Name}",
+            Subtitle: (patch.IsStandalone ? "独立补丁" : "原 MOD 内置修复") + (nextStep.Length > 0 ? "  ·  " + nextStep : ""),
+            GameRunning: false, BlockedReason: null, AutoSnapshotNote: null, BoundaryNote: null,
+            Token: "", Groups: [new NeonDiffGroup("最近一次扫描与证据记录", lines)],
+            ConfirmLabel: "", CancelLabel: "关闭",
+            FootNote: "仅核对已收录的文件条件，实际运行情况需在游戏内确认。",
+            PlainSummary: reason, IsReadOnlyDiagnostic: true, DetailHint: "扫描时间与判断依据"));
     }
 
     // ========================================================================
@@ -1210,7 +1194,7 @@ internal sealed partial class NeonWorkbenchView
             Child = headGrid
         };
 
-        var bodyScroll = new ScrollViewer
+        var bodyScroll = modalBodyScroll = new ScrollViewer
         {
             Content = new Border { Padding = new Thickness(18, 15, 18, 15), Child = modalBodyStack },
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -1260,6 +1244,7 @@ internal sealed partial class NeonWorkbenchView
             ClipToBounds = true,
             Child = layout
         };
+        NeonWidgets.AttachRoundedCornerClip(sheet, 14);
         KeyboardNavigation.SetTabNavigation(sheet, KeyboardNavigationMode.Cycle);
         var sheetShadow = new Border
         {
@@ -1312,6 +1297,7 @@ internal sealed partial class NeonWorkbenchView
         modalTitleText.Text = config.Title;
         modalSubText.Text = config.Subtitle;
         modalBodyStack.Children.Clear();
+        modalBodyScroll.ScrollToTop();
         modalFootButtons.Children.Clear();
         activeModalConfirmAsync = config.OnConfirmAsync;
         activeModalCancelAction = config.OnCancel;
@@ -1356,6 +1342,16 @@ internal sealed partial class NeonWorkbenchView
                 Child = summaryTb
             };
             modalBodyStack.Children.Add(summaryBox);
+        }
+
+        if (config.ImpactGroups != null)
+        {
+            foreach (var group in config.ImpactGroups)
+            {
+                var box = NeonWidgets.CreateDiffBox(this, group);
+                box.Margin = new Thickness(0, 0, 0, 10);
+                modalBodyStack.Children.Add(box);
+            }
         }
 
         // 3. Concise Sage safety guarantee (auto snapshot before write)
@@ -1428,7 +1424,7 @@ internal sealed partial class NeonWorkbenchView
 
             for (int gi = 0; gi < config.Groups.Count; gi++)
             {
-                var box = NeonWidgets.CreateDiffBox(config.Groups[gi]);
+                var box = NeonWidgets.CreateDiffBox(this, config.Groups[gi]);
                 box.Margin = new Thickness(0, 0, 0, gi < config.Groups.Count - 1 ? 8 : 0);
                 techBody.Children.Add(box);
             }
@@ -1443,12 +1439,13 @@ internal sealed partial class NeonWorkbenchView
                 int totalDiffLines = config.Groups.Sum(g => g.Lines.Count);
                 string leftHint = blocked
                     ? "预检与校验记录"
-                    : totalDiffLines > 0
-                        ? $"✓ 已通过安全预检 · 涉及 {totalDiffLines} 项路径/文件记录"
-                        : "✓ 已通过安全预检与指纹复核";
+                    : config.DetailHint ?? (totalDiffLines > 0
+                        ? $"预检与校验记录 · 共 {totalDiffLines} 条明细"
+                        : "预检与校验记录");
 
                 bool expanded = false;
-                var chevronText = NeonWidgets.Text("查看路径与校验细节 ▾", 11.5, NeonPalette.Sage, FontWeights.Medium);
+                string expandText = config.IsReadOnlyDiagnostic ? "展开记录 ▾" : "查看路径与校验细节 ▾";
+                var chevronText = NeonWidgets.Text(expandText, 11.5, NeonPalette.Sage, FontWeights.Medium);
                 chevronText.VerticalAlignment = VerticalAlignment.Center;
 
                 var headerGrid = new Grid();
@@ -1486,7 +1483,7 @@ internal sealed partial class NeonWorkbenchView
                 {
                     expanded = !expanded;
                     techHost.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-                    chevronText.Text = expanded ? "收起技术细节 ▴" : "查看路径与校验细节 ▾";
+                    chevronText.Text = expanded ? "收起技术细节 ▴" : expandText;
                     if (expanded) NeonMotion.EnterInlineCard(this, techHost);
                 };
 
@@ -1504,6 +1501,7 @@ internal sealed partial class NeonWorkbenchView
                     Margin = new Thickness(0, 0, 0, 8),
                     Child = drawerStack
                 };
+                NeonWidgets.AttachRoundedCornerClip(drawerBox, 6);
                 modalBodyStack.Children.Add(drawerBox);
             }
         }
@@ -1513,6 +1511,21 @@ internal sealed partial class NeonWorkbenchView
         var cancelBtn = NeonWidgets.CreateStyledButton(this, config.CancelLabel, "NeonSecondaryButton", CloseTransactionModal);
         AutomationProperties.SetName(cancelBtn, config.CancelLabel);
         modalFootButtons.Children.Add(cancelBtn);
+
+        int myGen = ++modalAnimGeneration;
+        // A secondary action requires its own click. Escape, backdrop and replacement only dismiss.
+        if (config.SecondaryAction is { } action && !blocked && !config.GameRunning)
+        {
+            var secondary = NeonWidgets.CreateStyledButton(this, action.Label, "NeonSecondaryButton", () =>
+            {
+                if (myGen != modalAnimGeneration || !modalOpenLogical || modalExecuting) return;
+                CloseTransactionModal();
+                action.Run();
+            });
+            secondary.Margin = new Thickness(8, 0, 0, 0);
+            AutomationProperties.SetName(secondary, action.Label);
+            modalFootButtons.Children.Add(secondary);
+        }
 
         if (config.OnConfirmAsync != null && !string.IsNullOrWhiteSpace(config.ConfirmLabel))
         {
@@ -1536,7 +1549,6 @@ internal sealed partial class NeonWorkbenchView
         if (!modalOpenLogical && !modalClosing)
             modalReturnFocus = Keyboard.FocusedElement;
 
-        int myGen = ++modalAnimGeneration;
         modalOpenLogical = true;
         modalClosing = false;
         modalBackdrop.IsHitTestVisible = true;
@@ -1552,7 +1564,7 @@ internal sealed partial class NeonWorkbenchView
 
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (!modalOpenLogical) return;
+            if (myGen != modalAnimGeneration || !modalOpenLogical) return;
             var customBox = config.CustomContent != null ? FindFirstFocusableTextBox(config.CustomContent) : null;
             if (customBox != null && customBox.IsVisible && customBox.IsEnabled)
             {

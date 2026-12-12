@@ -16,7 +16,11 @@ public static class ModManager
  static string Text(JsonElement e,string key,string fallback="")=>e.TryGetProperty(key,out var value)&&value.ValueKind==JsonValueKind.String?value.GetString()??fallback:fallback;
  static ManagedMod? ReadManifest(string path,bool enabled,string? storage=null,string? original=null)
  {
-  using var doc=JsonDocument.Parse(File.ReadAllText(path));var m=doc.RootElement;
+  using var doc=JsonDocument.Parse(File.ReadAllText(path));
+  return ParseManifest(doc.RootElement,path,enabled,storage,original);
+ }
+ internal static ManagedMod? ParseManifest(JsonElement m,string path,bool enabled,string? storage=null,string? original=null)
+ {
   if(m.ValueKind!=JsonValueKind.Object||!m.TryGetProperty("id",out _)||!(m.TryGetProperty("has_dll",out _)||m.TryGetProperty("has_pck",out _)))return null;
   string id=Text(m,"id");if(string.IsNullOrWhiteSpace(id))throw new InvalidDataException("模组清单缺少 ID："+path);
   var deps=new List<ModDependency>();

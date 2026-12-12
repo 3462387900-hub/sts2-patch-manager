@@ -18,14 +18,14 @@ namespace SpirePatch;
 public static class NeonMotion
 {
     // ---- Core timing & geometry tokens (FeelCurve-inspired asymmetric enter/exit) ----
-    internal const int TabFadeMs = 150;
+    internal const int TabFadeMs = 120;
     internal const int InspectorOpenSlideMs = 160;
     internal const int InspectorOpenFadeMs = 145;
     internal const int InspectorCloseMs = 125;
-    internal const double InspectorOpenOffsetX = 18.0;
-    internal const double InspectorCloseOffsetX = 16.0;
-    internal const double InspectorOpenStartOpacity = 0.12;
-    internal const double TabFadeStartOpacity = 0.25;
+    internal const double InspectorOpenOffsetX = 14.0;
+    internal const double InspectorCloseOffsetX = 12.0;
+    internal const double InspectorOpenStartOpacity = 0.36;
+    internal const double TabFadeStartOpacity = 0.70;
 
     internal const int ModalOpenMs = 185;
     internal const int ModalBackdropOpenMs = 145;
@@ -48,7 +48,7 @@ public static class NeonMotion
     internal const double ToastExitOffsetX = 18.0;
     internal const double ToastBatchLiftY = -58.0;
 
-    internal const int IndicatorGlideMs = 225;
+    internal const int IndicatorGlideMs = 185;
     internal const double IndicatorBaseWidth = 100.0;
 
     internal const int JellyToggleFlipMs = 310;
@@ -61,7 +61,7 @@ public static class NeonMotion
     internal const double JellyKnobRightX = 18.5;
 
     internal const int RowHoverMs = 105;
-    internal const int RowFlashMs = 920;
+    internal const int RowFlashMs = 650;
     internal const int BadgePulseMs = 240;
 
     // Frozen semantic easing primitives (zero per-animation GC overhead)
@@ -1362,69 +1362,41 @@ public static class NeonMotion
         target.BeginAnimation(UIElement.OpacityProperty, pulse);
     }
 
-    /// <summary>
-    /// Gentle vertical settle + fade-in for in-place Inspector resolution/status cards.
-    /// </summary>
-    internal static void EnterInlineCard(FrameworkElement host, FrameworkElement card)
+    // Keep content readable from the first frame. A quick second filter change swaps
+    // data immediately and lets the existing settle finish without another opacity dip.
+    static void SettleContent(FrameworkElement host, FrameworkElement element,
+        double opacity, double offset, int durationMs, int delayMs = 0)
     {
         if (!CanAnimate(host))
-        {
-            ClearAnimations(card);
-            return;
-        }
-        var translate = EnsureSlideTransform(card);
-        card.Opacity = 0.2;
-        translate.Y = 5.0;
-        var fade = SplineDouble(0.2, 1.0, 175);
-        var slide = SplineDouble(5.0, 0.0, 175);
-        slide.Completed += (_, _) => ClearAnimations(card);
-        card.BeginAnimation(UIElement.OpacityProperty, fade);
-        translate.BeginAnimation(TranslateTransform.YProperty, slide);
-    }
-
-    /// <summary>
-    /// Staggered cascade entrance for freshly loaded MOD rows (first 10 rows only).
-    /// </summary>
-    internal static void PlayCascadeReveal(FrameworkElement host, FrameworkElement element, int index, int maxAnimated = 10)
-    {
-        if (index < 0 || index >= maxAnimated || !CanAnimate(host))
         {
             ClearAnimations(element);
             return;
         }
         var translate = EnsureSlideTransform(element);
-        element.Opacity = 0.0;
-        translate.Y = 10.0;
-        var delay = ScaledMs(index * 20.0);
-        var fade = SplineDouble(0.0, 1.0, 195);
-        fade.BeginTime = delay;
-        var slide = SplineDouble(10.0, 0.0, 195);
-        slide.BeginTime = delay;
+        if (translate.HasAnimatedProperties) return;
+        element.Opacity = opacity;
+        translate.Y = offset;
+        var fade = SplineDouble(opacity, 1, durationMs);
+        var slide = SplineDouble(offset, 0, durationMs);
+        if (delayMs > 0) fade.BeginTime = slide.BeginTime = ScaledMs(delayMs);
         slide.Completed += (_, _) => ClearAnimations(element);
         element.BeginAnimation(UIElement.OpacityProperty, fade);
         translate.BeginAnimation(TranslateTransform.YProperty, slide);
     }
 
-    /// <summary>
-    /// Crisp 140ms vertical settle + fade-in on user-initiated filter, sort, or mode changes.
-    /// Never called during background refreshes.
-    /// </summary>
-    internal static void PlayFilterSettle(FrameworkElement host, FrameworkElement container)
+    internal static void EnterInlineCard(FrameworkElement host, FrameworkElement card) =>
+        SettleContent(host, card, 0.55, 3, 140);
+
+    internal static void PlayCascadeReveal(FrameworkElement host, FrameworkElement element, int index, int maxAnimated = 10)
     {
-        if (!CanAnimate(host))
-        {
-            ClearAnimations(container);
-            return;
-        }
-        var translate = EnsureSlideTransform(container);
-        container.Opacity = 0.42;
-        translate.Y = 5.5;
-        var fade = SplineDouble(0.42, 1.0, 140);
-        var slide = SplineDouble(5.5, 0.0, 140);
-        slide.Completed += (_, _) => ClearAnimations(container);
-        container.BeginAnimation(UIElement.OpacityProperty, fade);
-        translate.BeginAnimation(TranslateTransform.YProperty, slide);
+        if (index < 0 || index >= maxAnimated)
+            ClearAnimations(element);
+        else
+            SettleContent(host, element, 0.55, 4, 145, index * 9);
     }
+
+    internal static void PlayFilterSettle(FrameworkElement host, FrameworkElement container) =>
+        SettleContent(host, container, 0.76, 3, 115);
 
     /// <summary>
     /// Floating confirmation pill ("✓ 已加载 X 个模组") that enters smoothly after scan completion and auto-dismisses.
@@ -1536,7 +1508,7 @@ public static class NeonMotion
     }
 
     /// <summary>
-    /// 60fps exponential-damping wheel scrolling that automatically yields to programmatic ScrollTo* calls.
+    /// Frame-rate independent wheel scrolling. A reversal discards the remaining travel.
     /// </summary>
     internal static void AttachSmoothWheelScroll(ScrollViewer scrollViewer, FrameworkElement animHost)
     {
@@ -1554,7 +1526,7 @@ public static class NeonMotion
 
         void OnRenderTick(object? sender, EventArgs args)
         {
-            if (!CanAnimate(animHost) || !scrollViewer.IsLoaded)
+            if (!CanAnimate(animHost) || !scrollViewer.IsVisible || !scrollViewer.IsLoaded)
             {
                 StopInertia();
                 return;
@@ -1563,7 +1535,7 @@ public static class NeonMotion
             targetOffset = Math.Clamp(targetOffset, 0.0, maxOffset);
             double current = scrollViewer.VerticalOffset;
             double delta = targetOffset - current;
-            if (Math.Abs(delta) < 0.4)
+            if (Math.Abs(delta) < 1.0)
             {
                 lastAppliedOffset = targetOffset;
                 scrollViewer.ScrollToVerticalOffset(targetOffset);
@@ -1573,9 +1545,9 @@ public static class NeonMotion
 
             double dt = Math.Clamp(frameClock.Elapsed.TotalSeconds, 0.001, 0.05);
             frameClock.Restart();
-            double alpha = 1.0 - Math.Exp(-16.0 * dt);
+            double alpha = 1.0 - Math.Exp(-23.0 * dt);
             double next = current + delta * alpha;
-            if (Math.Abs(targetOffset - next) < 0.4)
+            if (Math.Abs(targetOffset - next) < 1.0)
                 next = targetOffset;
             lastAppliedOffset = next;
             scrollViewer.ScrollToVerticalOffset(next);
@@ -1588,21 +1560,30 @@ public static class NeonMotion
                 StopInertia();
                 return;
             }
-            e.Handled = true;
-            if (!renderingHooked)
+            double current = scrollViewer.VerticalOffset;
+            double travel = -e.Delta * 0.72;
+            if (!renderingHooked || (targetOffset - current) * travel < 0)
+                targetOffset = current;
+            double limit = Math.Max(90, scrollViewer.ViewportHeight);
+            targetOffset = Math.Clamp(targetOffset + travel,
+                Math.Max(0, current - limit), Math.Min(scrollViewer.ScrollableHeight, current + limit));
+            if (Math.Abs(targetOffset - current) < 0.01)
             {
-                targetOffset = scrollViewer.VerticalOffset;
-                lastAppliedOffset = scrollViewer.VerticalOffset;
-                frameClock.Restart();
-                renderingHooked = true;
-                CompositionTarget.Rendering += OnRenderTick;
+                StopInertia();
+                return;
             }
-            targetOffset = Math.Clamp(targetOffset - e.Delta * 0.72, 0.0, scrollViewer.ScrollableHeight);
+            e.Handled = true;
+            if (renderingHooked) return;
+            lastAppliedOffset = current;
+            frameClock.Restart();
+            renderingHooked = true;
+            CompositionTarget.Rendering += OnRenderTick;
         };
 
         scrollViewer.ScrollChanged += (_, e) =>
         {
-            if (renderingHooked && Math.Abs(e.VerticalOffset - lastAppliedOffset) > 1.5)
+            if (renderingHooked && ReferenceEquals(e.OriginalSource, scrollViewer) &&
+                Math.Abs(e.VerticalOffset - lastAppliedOffset) > 1.5)
             {
                 StopInertia();
                 targetOffset = e.VerticalOffset;
@@ -1610,6 +1591,9 @@ public static class NeonMotion
             }
         };
 
+        scrollViewer.PreviewMouseDown += (_, _) => StopInertia();
+        scrollViewer.PreviewKeyDown += (_, _) => StopInertia();
+        scrollViewer.IsVisibleChanged += (_, _) => { if (!scrollViewer.IsVisible) StopInertia(); };
         scrollViewer.Unloaded += (_, _) => StopInertia();
     }
 }

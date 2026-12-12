@@ -169,6 +169,9 @@ public partial class MainWindow
         string[] Disk() => CoreBusinessTree(root, "mods", ModManager.StorageName);
         var original = Disk();
         var initial = ModEnvironmentSnapshots.List(root, NeonDataRoot).Single(entry => entry.Purpose == "初始隔离环境自动保护");
+        var unchanged = ModEnvironmentSnapshots.PreviewRestore(root, NeonDataRoot, initial.Id);
+        check(unchanged.ModChanges.Count == 0 && unchanged.FileChanges.Count == 0 && unchanged.DirectoryChanges.Count == 0,
+            "相同环境不产生虚假的 MOD、文件或目录变化");
         string outside = Path.Combine(root, "independent-save.txt");
         File.WriteAllText(outside, "outside either MOD tree");
         var outsideHash = Catalog.Hash(outside);
@@ -176,6 +179,8 @@ public partial class MainWindow
         await AwaitFixtureWriteAndWatchAsync(root, () => Task.Run(() =>
         {
             File.AppendAllText(Path.Combine(root, "mods", "CznCore", "CznCore.dll"), " modified after snapshot");
+            string statsManifest = Path.Combine(root, "mods", "CombatStats", "CombatStats.json");
+            File.WriteAllText(statsManifest, File.ReadAllText(statsManifest).Replace("0.8.2", "0.9.1"));
             File.WriteAllText(marker, "current standalone file");
             string leaf = CoreBusinessAddMod(root, "CoreSnapshotLeaf");
             ModManager.Apply(ModManager.Preview(root, Path.GetDirectoryName(leaf)!, false));
@@ -234,6 +239,17 @@ public partial class MainWindow
         var diff = ModEnvironmentSnapshots.PreviewRestore(root, NeonDataRoot, initial.Id);
         CoreBusinessJson(Path.Combine(evidence, "snapshot-preview.json"), diff);
         check(diff.ChangedFiles > 0 && diff.RemovedFiles > 0, "恢复预览记录真实替换与移除计数");
+        check(previewText.Contains("版本回退") && previewText.Contains("0.9.1 → 0.8.2") &&
+              diff.ModChanges.Any(c => c.Before is { Id: "CombatStats", Version: "0.9.1" } && c.After?.Version == "0.8.2"),
+            "版本回退以当前版本到快照版本的顺序显示");
+        check(diff.FileChanges.Count == diff.AddedFiles + diff.RemovedFiles + diff.ChangedFiles &&
+              diff.DirectoryChanges.Count == diff.AddedDirectories + diff.RemovedDirectories &&
+              diff.FileChanges.Any(c => c.ModId == null && c.DisplayPath == "mods/current-only.txt" &&
+                  c.Kind == SnapshotChangeKind.Remove) &&
+              diff.FileChanges.Any(c => c.ModId == "CznCore" && c.Kind == SnapshotChangeKind.Replace) &&
+              diff.ModChanges.Any(c => c.Before is { Id: "CoreSnapshotLeaf", Enabled: false } && c.After == null) &&
+              previewText.Contains("CoreSnapshotLeaf") && previewText.Contains("无法归属"),
+            "文件和目录分别精确计数，识别内容变化与停用区移除，单列未归属文件");
         await Preview(initial.Id);
         check(CoreBusinessPreviewReady(view), $"恢复确认模态可重新打开（{CoreBusinessPreviewState()}）");
         await view.ConfirmTransactionModalAsync();

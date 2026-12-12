@@ -49,7 +49,7 @@ internal sealed partial class NeonWorkbenchView
 
         container.Children.Add(NeonWidgets.CreatePageHead(
             "联机补丁核对",
-            "导出或导入队友的清单快照，以队友清单为对齐目标，只调整本机且默认不勾选。",
+            "按队友清单核对差异。只调整本机，由你勾选处理项。",
             headActions));
 
         // ---- Honest Scope Boundary Note ----
@@ -62,9 +62,7 @@ internal sealed partial class NeonWorkbenchView
             LineHeight = 18
         };
         scopeTb.Inlines.Add(new Run("核对边界声明") { FontWeight = FontWeights.SemiBold, Foreground = NeonPalette.InkPrimary });
-        scopeTb.Inlines.Add(new Run($"：联机核对仅比较本仓库已收录的 {s.OnlineCatalogCount} 项修复补丁与关联前置状态，"));
-        scopeTb.Inlines.Add(new Run("不等于") { FontWeight = FontWeights.SemiBold, Foreground = NeonPalette.InkPrimary });
-        scopeTb.Inlines.Add(new Run("比对全部普通 MOD 文件、玩法配置或游戏存档。队友清单为其导出时刻的快照；若队友后续有变动请重新导出。"));
+        scopeTb.Inlines.Add(new Run($"  ·  仅比较已收录的 {s.OnlineCatalogCount} 项补丁和关联前置，不含普通 MOD 文件、配置或存档。队友有改动时请重新导出。"));
         container.Children.Add(NeonWidgets.CreateScopeNote("⚠", scopeTb));
 
         // ---- 2-Column Machine Comparison Cards ----
@@ -202,7 +200,15 @@ internal sealed partial class NeonWorkbenchView
         }
 
         UIElement? headRight = null;
-        if (coop.HasPeer && selectableRows.Length > 0)
+        if (coop.HasPeer && coopDiffFilter == "manual" && checkedValid.Length > 0)
+        {
+            headRight = NeonWidgets.CreateStyledButton(this, $"查看已选的 {checkedValid.Length} 项", "NeonSecondaryButton", () =>
+            {
+                coopDiffFilter = "auto";
+                if (currentSnapshot != null) RenderSecondaryPage("coop", currentSnapshot, preserveScroll: true);
+            }, "sm");
+        }
+        else if (coop.HasPeer && selectableRows.Length > 0 && coopDiffFilter != "manual")
         {
             var bar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var selAll = NeonWidgets.CreateStyledButton(this, $"全选可处理项 ({selectableRows.Length})", "NeonGhostButton", () =>
@@ -321,10 +327,33 @@ internal sealed partial class NeonWorkbenchView
             }
             else
             {
-                // Table Header
-                body.Children.Add(BuildCoopTableHeader());
-                for (int i = 0; i < displayRows.Length; i++)
-                    body.Children.Add(BuildCoopTableRow(displayRows[i], checkedValid.Contains(displayRows[i].Id, StringComparer.OrdinalIgnoreCase), isLast: i == displayRows.Length - 1));
+                // Only identical, non-selectable file-review cases share one explanation.
+                var repeated = displayRows.Where(r => !r.Selectable && r.Diagnosis == "文件需核对").ToArray();
+                bool fold = coopDiffFilter == "all" && repeated.Length >= 3 &&
+                    repeated.All(r => r.Detail == repeated[0].Detail);
+                var shown = fold ? displayRows.Except(repeated).ToArray() : displayRows;
+                if (shown.Length > 0) body.Children.Add(BuildCoopTableHeader());
+                for (int i = 0; i < shown.Length; i++)
+                    body.Children.Add(BuildCoopTableRow(shown[i], checkedValid.Contains(shown[i].Id, StringComparer.OrdinalIgnoreCase),
+                        isLast: !fold && i == shown.Length - 1));
+                if (fold)
+                {
+                    var review = new DockPanel { Margin = new Thickness(16, 14, 16, 14) };
+                    var more = NeonWidgets.CreateStyledButton(this, "逐项核对", "NeonSecondaryButton", () =>
+                    {
+                        coopDiffFilter = "manual";
+                        if (currentSnapshot != null) RenderSecondaryPage("coop", currentSnapshot, preserveScroll: true);
+                    }, "sm");
+                    DockPanel.SetDock(more, Dock.Right);
+                    review.Children.Add(more);
+                    var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+                    info.Children.Add(NeonWidgets.Text($"{repeated.Length} 项文件需核对", 13, NeonPalette.AlertWarnInk, FontWeights.SemiBold));
+                    var why = NeonWidgets.Text(repeated[0].Detail, 12, NeonPalette.InkSecondary, wrap: true);
+                    why.Margin = new Thickness(0, 4, 0, 0);
+                    info.Children.Add(why);
+                    review.Children.Add(info);
+                    body.Children.Add(review);
+                }
             }
         }
 

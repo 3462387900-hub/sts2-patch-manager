@@ -206,6 +206,35 @@ public partial class MainWindow
             view.DeskScrollControl.ScrollToVerticalOffset(140);
             await Idle();
             double scrollBaseline = view.DeskScrollControl.VerticalOffset;
+            if (NeonMotion.CanAnimate(view))
+            {
+                var desk = view.DeskScrollControl;
+                void Wheel(int delta) => desk.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta)
+                {
+                    RoutedEvent = UIElement.PreviewMouseWheelEvent
+                });
+                Wheel(-120);
+                Wheel(-120);
+                Wheel(120);
+                await WaitUntilSettledAsync(() => Math.Abs(desk.VerticalOffset - (scrollBaseline - 86.4)) < 1.5,
+                    () => $"滚轮反向位置 {desk.VerticalOffset:F1}");
+                Check(desk.VerticalOffset < scrollBaseline, "连续滚动中反向时立即丢弃同向余量");
+                Wheel(-120);
+                view.SwitchTab("patches");
+                await ObserveWindowAsync(200);
+                view.SwitchTab("workbench");
+                await WaitForOpacityAsync(view.WorkbenchStageControl, "切回工作台");
+                Check(Math.Abs(desk.VerticalOffset - (scrollBaseline - 86.4)) < 1.5,
+                    "切页立即停止滚轮惯性，回到工作台后位置不漂移");
+                desk.ScrollToVerticalOffset(scrollBaseline);
+                await Idle();
+                var sampleRow = new Border();
+                NeonMotion.PlayCascadeReveal(view, sampleRow, 9);
+                Check(sampleRow.Opacity >= 0.5 && ReadTransformY(sampleRow) <= 4.0,
+                    "首屏末行等待入场时仍可读，位移不超过 4 DIP");
+                await WaitForOpacityAsync(sampleRow, "末行入场");
+                Check(Math.Abs(ReadTransformY(sampleRow)) < 0.1, "首屏末行落定后无位置残留");
+            }
 
             view.SelectMod("Ray");
             if (!SystemParameters.HighContrast)
@@ -414,7 +443,7 @@ public partial class MainWindow
                 "主动切页期间顶栏保持 100% 稳定静止");
             if (!SystemParameters.HighContrast)
             {
-                Check(tabMinOp < 0.90 && Math.Abs(view.SecondaryTabHostControl.Opacity - 1.0) < 0.01,
+                Check(tabMinOp >= 0.65 && tabMinOp < 0.90 && Math.Abs(view.SecondaryTabHostControl.Opacity - 1.0) < 0.01,
                     $"切到「补丁」页时内容区轻微淡入并稳定就位（透明度 {tabMinOp:F2} → {view.SecondaryTabHostControl.Opacity:F2}）");
             }
             view.SwitchTab("workbench");
@@ -1026,6 +1055,12 @@ public partial class MainWindow
             // ----------------------------------------------------------------
             view.Resources[animPrefKey] = false;
             await Idle();
+            var still = new Border();
+            NeonMotion.PlayCascadeReveal(view, still, 2);
+            NeonMotion.PlayFilterSettle(view, still);
+            NeonMotion.EnterInlineCard(view, still);
+            Check(still.Opacity == 1 && ReadTransformY(still) == 0 && !still.HasAnimatedProperties,
+                "系统关闭动画时，首屏列表、筛选与行内提示直接就位");
 
             view.SwitchTab("patches");
             Check(view.ActiveTab == "patches" && view.SecondaryTabHostControl.Opacity == 1.0,
@@ -1053,9 +1088,11 @@ public partial class MainWindow
                 "系统关闭动画时，交易弹窗直接收起（无退场延迟）");
 
             // ----------------------------------------------------------------
-            // PART B: Record Real-Time 60fps Demo Frames (Open A -> Switch B -> Switch C -> Close -> Tab Switch)
+            // PART B: Record with a fresh inventory, independent of the preceding failure paths.
             // ----------------------------------------------------------------
+            await SetupNeonIsolatedFixtureAsync(parent);
             view.Resources[animPrefKey] = true;
+            await ObserveWindowAsync(300);
             view.ClearToasts();
             view.DeskScrollControl.ScrollToTop();
             await Idle();
@@ -1149,6 +1186,15 @@ public partial class MainWindow
             }
 
             // 1. Calm Workbench landing (0.45s)
+            await AppendHoldAsync(0.85);
+            void ClickGate(string action)
+            {
+                var btn = FindClipFilterBtn(action);
+                btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, btn));
+            }
+            await CaptureTransitionAsync(() => ClickGate("展开开局提示详情"), 230);
+            await AppendHoldAsync(0.8);
+            await CaptureTransitionAsync(() => ClickGate("收起开局提示详情"), 150);
             await AppendHoldAsync(0.45);
 
             // 2. Shared Filter Capsule glide + width morph + mid-flight rapid redirect
@@ -1178,43 +1224,42 @@ public partial class MainWindow
             }, 260);
             await AppendHoldAsync(0.50);
 
-            // 3. Single MOD Row Fast Jelly Toggle OFF -> ON (leaf MOD Ray)
-            await CaptureTransitionAsync(() =>
-            {
-                var t = view.TryGetModRowToggleButton("Ray");
-                t?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, t));
-            }, 340);
-            for (int i = 0; i < 30 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
-                await Task.Delay(20);
-            await AppendHoldAsync(0.55);
-
-            await CaptureTransitionAsync(() =>
-            {
-                var t = view.TryGetModRowToggleButton("Ray");
-                t?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, t));
-            }, 340);
-            for (int i = 0; i < 30 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("Ray")); i++)
-                await Task.Delay(20);
-            await AppendHoldAsync(0.55);
-
-            // 4. First Open: Ray (155ms slide+fade at real 1:1 timing, then hold 0.65s)
+            // Open Ray, then change the selected MOD without moving the panel.
             await CaptureTransitionAsync(() => view.SelectMod("Ray"), 190);
-            await AppendHoldAsync(0.65);
+            await AppendHoldAsync(1.05);
 
-            // 5. Switch A -> B: Phrolova (panel stays in place, swaps content directly, hold 0.55s)
+            // Switch to Phrolova.
             view.SelectMod("Phrolova");
-            await AppendHoldAsync(0.55);
+            await AppendHoldAsync(0.9);
 
-            // 6. Close Inspector (135ms slide+fade out at real 1:1 timing, then hold 0.55s)
+            // Close the inspector.
             await CaptureTransitionAsync(() => view.CloseInspector(), 175);
             await AppendHoldAsync(0.55);
 
-            // 7. Active Tab Switch -> Patches (150ms subtle fade-in, topbar stationary, hold 0.65s)
+            // Switch tabs with the topbar stationary.
             await CaptureTransitionAsync(() => view.SwitchTab("patches"), 185);
-            await AppendHoldAsync(0.65);
+            await AppendHoldAsync(1.05);
 
-            // 8. Active Tab Switch -> Workbench (150ms subtle fade-in back, hold 0.55s)
             await CaptureTransitionAsync(() => view.SwitchTab("workbench"), 185);
+            await AppendHoldAsync(0.55);
+
+            // Use a leaf without blocked prerequisites so both directions commit.
+            await CaptureTransitionAsync(() =>
+            {
+                var t = view.TryGetModRowToggleButton("intentgraph2");
+                t?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, t));
+            }, 340);
+            for (int i = 0; i < 100 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("intentgraph2")); i++)
+                await Task.Delay(20);
+            await AppendHoldAsync(0.55);
+
+            await CaptureTransitionAsync(() =>
+            {
+                var t = view.TryGetModRowToggleButton("intentgraph2");
+                t?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, t));
+            }, 340);
+            for (int i = 0; i < 100 && (busy || transactionWriting || modInventoryRefreshRunning || view.IsModToggleInFlight("intentgraph2")); i++)
+                await Task.Delay(20);
             await AppendHoldAsync(0.55);
         }
         finally

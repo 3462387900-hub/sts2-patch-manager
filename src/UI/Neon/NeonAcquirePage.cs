@@ -9,6 +9,95 @@ namespace SpirePatch;
 
 internal sealed partial class NeonWorkbenchView
 {
+    // Feedback belongs to one installation and one cached update. A new version,
+    // source or directory must never inherit a previous attempt's error.
+    internal sealed record UpdateTarget(string? Root, string Id, string Folder, string Version,
+        string? Repo, string? Latest, ulong? Workshop, string? Manifest);
+    sealed class UpdateFeedback(string message, bool pending) : System.ComponentModel.INotifyPropertyChanged
+    {
+        public bool Pending { get; } = pending;
+        public string Message { get; private set; } = message;
+        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+        public void Report(string text)
+        {
+            Message = text;
+            PropertyChanged?.Invoke(this, new(nameof(Message)));
+        }
+    }
+    readonly Dictionary<UpdateTarget, UpdateFeedback> updateFeedback = new();
+    internal event Action<string>? RequestModReleasePage;
+
+    UpdateTarget TargetFor(NeonWorkbenchRow row) => new(currentSnapshot?.GameRoot, row.Mod.Id, row.Mod.Folder,
+        row.Mod.Version, row.GitHubRepo, row.GitHubResult?.LatestVersion, row.WorkshopId, row.WorkshopResult?.RemoteManifestId);
+
+    internal UpdateTarget? UpdateTargetFor(ManagedMod mod)
+    {
+        var row = currentSnapshot?.AllRows.FirstOrDefault(r => r.HasUpdate &&
+            string.Equals(r.Mod.Id, mod.Id, StringComparison.OrdinalIgnoreCase) && r.Mod.Version == mod.Version &&
+            string.Equals(r.Mod.Folder, mod.Folder, StringComparison.OrdinalIgnoreCase));
+        return row == null ? null : TargetFor(row);
+    }
+
+    internal void SetUpdateFeedback(UpdateTarget? target, string? message, bool pending = false)
+    {
+        if (target == null || currentSnapshot == null ||
+            !currentSnapshot.AllRows.Any(r => r.HasUpdate && TargetFor(r) == target)) return;
+        if (pending && message != null && updateFeedback.TryGetValue(target, out var prior) && prior.Pending)
+        {
+            prior.Report(message);
+            return;
+        }
+        string tag = "update:" + target.Id;
+        DismissToastsByTag(tag);
+        if (message == null)
+        {
+            if (!updateFeedback.Remove(target)) return;
+        }
+        else
+            updateFeedback[target] = new(message, pending);
+
+        if (activeTab == "acquire")
+            RenderSecondaryPage("acquire", currentSnapshot, preserveScroll: true);
+        else if (activeTab == "workbench" && IsInspectorOpen &&
+            (selectedModId == target.Id || currentSnapshot.AllRows.Any(r =>
+                r.Mod.Id == selectedModId && r.OwnVersionMismatch?.PrereqId == target.Id)))
+            RenderInspector(preserveScroll: true);
+        else if (message != null)
+            ShowToast(pending ? $"正在准备 {target.Id} 的更新预览…" : $"{target.Id} 更新预览未完成，可在「获取与更新」重试。",
+                pending ? NeonTone.Neutral : NeonTone.Amber, tag);
+    }
+
+    Button UpdateButton(NeonWorkbenchRow row, string label)
+    {
+        var state = updateFeedback.GetValueOrDefault(TargetFor(row));
+        string caption = state == null ? label : state.Pending ? "正在准备…" : "重试预览";
+        var button = NeonWidgets.CreateStyledButton(this, caption, "NeonPrimaryButton",
+            () => RequestPreviewUpdateMod?.Invoke(row.Mod), "sm");
+        button.IsEnabled = state?.Pending != true;
+        AutomationProperties.SetName(button, $"{caption} {row.Mod.Id}");
+        return button;
+    }
+
+    void AddUpdateFeedback(Panel parent, NeonWorkbenchRow row)
+    {
+        if (!updateFeedback.TryGetValue(TargetFor(row), out var state)) return;
+        var block = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        var text = NeonWidgets.Text(state.Message, 12,
+            state.Pending ? NeonPalette.InkSecondary : NeonPalette.AlertDangerInk, wrap: true);
+        if (state.Pending)
+            text.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(UpdateFeedback.Message)) { Source = state });
+        else text.ToolTip = state.Message;
+        block.Children.Add(text);
+        if (!state.Pending && row.GitHubResult?.Status == "有更新" && row.GitHubRepo is { } repo)
+        {
+            var release = NeonWidgets.CreateStyledButton(this, "查看作者发布页", "NeonGhostButton",
+                () => RequestModReleasePage?.Invoke(repo), "xs");
+            release.HorizontalAlignment = HorizontalAlignment.Left;
+            block.Children.Add(release);
+        }
+        parent.Children.Add(block);
+    }
+
     void BuildAcquirePage(StackPanel container, NeonWorkbenchSnapshot s)
     {
         var updatable = s.AllRows
@@ -42,7 +131,7 @@ internal sealed partial class NeonWorkbenchView
 
         container.Children.Add(NeonWidgets.CreatePageHead(
             "获取与更新",
-            "进入本页默认展示上次核验缓存，不强制联网阻塞导航；所有外部写入前均自动创建完整环境快照。",
+            "显示上次检查结果。安装或更新前会创建环境快照。",
             headActions));
 
         // ---- Intake Row (Workshop Supply Station + Safe Local ZIP Import) ----
@@ -86,7 +175,7 @@ internal sealed partial class NeonWorkbenchView
             updatable.Length > 0 ? NeonTone.Amber : NeonTone.Sage));
 
         UIElement? updHeadRight = updatable.Length > 0
-            ? NeonWidgets.Text("逐项预览校验，写入前自动生成完整环境快照", 12, NeonPalette.InkMuted)
+            ? NeonWidgets.Text("先预览文件差异，再确认更新", 12, NeonPalette.InkMuted)
             : null;
 
         var updBody = new StackPanel();
@@ -164,10 +253,6 @@ internal sealed partial class NeonWorkbenchView
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         topRow.Children.Add(NeonWidgets.Text("从尖塔补给站 / Steam 创意工坊获取", 13.5, NeonPalette.InkPrimary, FontWeights.SemiBold));
-        var appTag = NeonWidgets.Text("AppID 2868840 · UGC 解密校验", 11, NeonPalette.InkMuted, mono: true);
-        appTag.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(appTag, 1);
-        topRow.Children.Add(appTag);
         stack.Children.Add(topRow);
 
         var inputRow = new Grid { Margin = new Thickness(0, 0, 0, 9) };
@@ -222,7 +307,7 @@ internal sealed partial class NeonWorkbenchView
         }
 
         stack.Children.Add(NeonWidgets.Text(
-            "边界说明：已获尖塔补给站授权接入；Manifest 签名验证与本机游戏分支自动匹配尚未实现，安装前请自行核对来源。",
+            "请核对来源和游戏分支。暂不验证清单签名，也不会自动匹配分支。",
             11.5, NeonPalette.InkMuted, wrap: true));
 
         return new Border
@@ -267,13 +352,13 @@ internal sealed partial class NeonWorkbenchView
         grid.Children.Add(topRow);
 
         var desc = NeonWidgets.Text(
-            "导入前校验压缩包哈希、路径穿越、保留文件名、可执行脚本与必需 DLL/PCK，且不会覆盖现有目录。",
+            "先检查文件和目录结构，保留已有 MOD。",
             12.5, NeonPalette.InkSecondary, wrap: true);
         desc.Margin = new Thickness(0, 0, 0, 10);
         Grid.SetRow(desc, 1);
         grid.Children.Add(desc);
 
-        var dropLabel = NeonWidgets.Text("将单个 MOD 的 .zip 压缩包拖放到此处，或点击下方按钮选择", 12, NeonPalette.InkMuted, wrap: true);
+        var dropLabel = NeonWidgets.Text("把单个 MOD 的 ZIP 拖到这里", 12, NeonPalette.InkMuted, wrap: true);
         dropLabel.HorizontalAlignment = HorizontalAlignment.Center;
         dropLabel.TextAlignment = TextAlignment.Center;
         var dropZone = new Border
@@ -340,10 +425,6 @@ internal sealed partial class NeonWorkbenchView
         string srcLabel = isGh
             ? $"GitHub · {r.GitHubRepo}"
             : $"创意工坊 · WS #{r.WorkshopId}";
-        string note = isGh
-            ? (!string.IsNullOrWhiteSpace(r.GitHubResult?.Message) ? r.GitHubResult!.Message : "检测到新版正式 Release。")
-            : (!string.IsNullOrWhiteSpace(r.WorkshopResult?.Message) ? r.WorkshopResult!.Message : "创意工坊 Manifest 已变化，获取预览后将解密核对实际 MOD 版本。");
-
         var outerGrid = new Grid();
         outerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
         outerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -371,30 +452,26 @@ internal sealed partial class NeonWorkbenchView
         }
         else
         {
-            var wsBadge = NeonWidgets.CreateBadge("Manifest 已变化 · 需下载预览确认版本", NeonTone.Amber);
+            var wsBadge = NeonWidgets.CreateBadge("工坊有变更 · 下载后确认版本", NeonTone.Amber);
             wsBadge.Margin = new Thickness(0, 0, 0, 2);
             nameLine.Children.Add(wsBadge);
         }
         info.Children.Add(nameLine);
 
-        var desc = NeonWidgets.Text(note, 12.5, NeonPalette.InkSecondary, wrap: true);
-        desc.Margin = new Thickness(0, 3, 0, 0);
-        info.Children.Add(desc);
-
         var meta = NeonWidgets.Text(
             $"{srcLabel} · {(isGh ? "校验官方 SHA-256" : "UGC 分块校验")}",
             11.5, NeonPalette.InkMuted, mono: true);
         meta.Margin = new Thickness(0, 5, 0, 0);
+        meta.ToolTip = isGh ? r.GitHubResult?.Message : r.WorkshopResult?.Message;
         info.Children.Add(meta);
+        AddUpdateFeedback(info, r);
         rowGrid.Children.Add(info);
 
         string ctaLabel = isGh && !string.IsNullOrWhiteSpace(r.GitHubResult?.LatestVersion)
             ? $"预览更新至 v{NeonVersionDiff.StripPrefix(r.GitHubResult!.LatestVersion)}"
             : "下载并预览更新";
-        var updBtn = NeonWidgets.CreateStyledButton(this, ctaLabel, "NeonPrimaryButton",
-            () => RequestPreviewUpdateMod?.Invoke(r.Mod), "sm");
+        var updBtn = UpdateButton(r, ctaLabel);
         updBtn.VerticalAlignment = VerticalAlignment.Center;
-        AutomationProperties.SetName(updBtn, $"{ctaLabel} {r.Mod.Id}");
         Grid.SetColumn(updBtn, 1);
         rowGrid.Children.Add(updBtn);
 
